@@ -1,5 +1,6 @@
 from fastapi import APIRouter, Depends, HTTPException, status
 from app.api.deps import get_prompt_service
+from app.core.auth import get_current_user
 from app.services.prompt_service import PromptService
 from app.schemas.prompt import (
     PromptExpandRequest,
@@ -21,6 +22,7 @@ async def get_llm_config(
 @router.post("/expand", response_model=PromptExpandResponse)
 async def expand_prompt(
     req: PromptExpandRequest,
+    current_user: dict = Depends(get_current_user),
     service: PromptService = Depends(get_prompt_service)
 ):
     """1-Shot prompt expansion utilizing configured multi-LLM tokens and optics enrichment."""
@@ -34,6 +36,7 @@ async def expand_prompt(
 @router.post("/chat-delta", response_model=PromptDeltaResponse)
 async def compile_chat_delta(
     req: PromptDeltaRequest,
+    current_user: dict = Depends(get_current_user),
     service: PromptService = Depends(get_prompt_service)
 ):
     """Conversational prompt delta compilation with turn-limit enforcement."""

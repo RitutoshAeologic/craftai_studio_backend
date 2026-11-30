@@ -74,7 +74,7 @@ class OpenRouterLLMClient(ILLMClient):
             "provider": {"data_collection": "deny"},  # ZDR privacy enforcement
         }
         try:
-            async with httpx.AsyncClient(timeout=2.5) as client:
+            async with httpx.AsyncClient(timeout=4.5) as client:
                 resp = await client.post(self.base_url, json=payload, headers=headers)
                 if resp.status_code != 200:
                     self._record_failure()
@@ -100,6 +100,7 @@ class OpenRouterLLMClient(ILLMClient):
         parsed.setdefault("master_prompt", raw_prompt)
         parsed.setdefault("negative_prompt", "blurry, low quality, distorted, watermark")
         parsed.setdefault("complexity_score", 75)
+        parsed["model_used"] = f"openrouter/{self.model}"
         return parsed
 
     async def compile_delta(self, base_prompt: str, user_instruction: str) -> Dict[str, Any]:
@@ -111,7 +112,12 @@ class OpenRouterLLMClient(ILLMClient):
         usr = f"Base prompt: {base_prompt}\nInstruction: {user_instruction}"
         parsed = await self._chat(sys_prompt, usr)
         parsed.setdefault("compiled_prompt", f"{base_prompt}, {user_instruction}")
-        parsed.setdefault("added", [])
-        parsed.setdefault("removed", [])
+        diff_obj = parsed.get("diff")
+        if not isinstance(diff_obj, dict):
+            parsed["diff"] = {
+                "added": parsed.get("added") if isinstance(parsed.get("added"), list) else [user_instruction],
+                "removed": parsed.get("removed") if isinstance(parsed.get("removed"), list) else [],
+            }
         parsed.setdefault("suggested_chips", [])
+        parsed["model_used"] = f"openrouter/{self.model}"
         return parsed

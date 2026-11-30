@@ -8,21 +8,39 @@ from app.core.exceptions import AppException
 from app.core.logging import logger
 from app.api.v1.router import api_v1_router
 
+_DEFAULT_AES_KEY = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+_IS_PRODUCTION = getattr(settings, "ENVIRONMENT", "development").strip().lower() == "production"
+
+if _IS_PRODUCTION and getattr(settings, "AES_SECRET_KEY", "") == _DEFAULT_AES_KEY:
+    raise RuntimeError("AES_SECRET_KEY must be overridden with a secure 64-hex key in production.")
+
 app = FastAPI(
     title=settings.PROJECT_NAME,
     version="1.0.0",
     description="CraftAI Studio — FastAPI Enterprise Generative AI Gateway"
 )
 
-# Global CORS Configuration with Origin Regex to fully support credentialed web requests
-app.add_middleware(
-    CORSMiddleware,
-    allow_origins=["*"],
-    allow_origin_regex=r".*",
-    allow_credentials=True,
-    allow_methods=["*"],
-    allow_headers=["*"],
-)
+# CORS Configuration: strictly allowlisted origins in production; permissive in local dev/test
+_raw_origins = (getattr(settings, "ALLOWED_ORIGINS", "") or "").strip()
+_parsed_origins = [o.strip() for o in _raw_origins.split(",") if o.strip()]
+
+if _IS_PRODUCTION:
+    app.add_middleware(
+        CORSMiddleware,
+        allow_origins=_parsed_origins,
+        allow_credentials=True,
+        allow_methods=["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
+        allow_headers=["*"],
+    )
+else:
+    app.add_middleware(
+        CORSMiddleware,
+        allow_origins=["*"],
+        allow_origin_regex=r".*",
+        allow_credentials=True,
+        allow_methods=["*"],
+        allow_headers=["*"],
+    )
 
 # Enterprise Global Exception Handlers
 @app.exception_handler(RequestValidationError)
@@ -81,7 +99,8 @@ async def generic_exception_handler(request: Request, exc: Exception):
 # Master API v1 Router Registration
 app.include_router(api_v1_router, prefix="/api/v1")
 app.include_router(api_v1_router, prefix="")  # Support root prefix calls from clients
-app.include_router(api_v1_router, prefix="/api/v1/api/v1")  # Resilient alias for clients with double prefix
+if not _IS_PRODUCTION:
+    app.include_router(api_v1_router, prefix="/api/v1/api/v1")  # Dev-only alias for legacy double-prefix clients
 
 @app.get("/health", tags=["Health"])
 def health_check():

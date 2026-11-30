@@ -1,6 +1,7 @@
 from fastapi import APIRouter, Depends, Query
 from typing import Optional, List, Any
 from app.api.deps import get_tool_service
+from app.core.auth import get_current_user
 from app.services.tool_service import ToolService
 from app.schemas.tools import (
     ToolPresetRequest,
@@ -33,6 +34,7 @@ router = APIRouter(tags=["Zero-Token Tools"])
 @router.post("/tools/edit-preset", response_model=ToolPresetResponse)
 async def tool_edit_preset(
     req: ToolPresetRequest,
+    current_user: dict = Depends(get_current_user),
     service: ToolService = Depends(get_tool_service)
 ):
     """1-Click zero-token preset tool execution with strict subject lock."""
@@ -41,6 +43,7 @@ async def tool_edit_preset(
 @router.post("/tools/remove-background", response_model=RemoveBackgroundResponse)
 async def tool_remove_background(
     req: RemoveBackgroundRequest,
+    current_user: dict = Depends(get_current_user),
     service: ToolService = Depends(get_tool_service)
 ):
     """Zero-Token local CPU background removal (transparent PNG output, zero API cost)."""
@@ -49,6 +52,7 @@ async def tool_remove_background(
 @router.post("/tools/upscale", response_model=UpscaleResponse)
 async def tool_upscale(
     req: UpscaleRequest,
+    current_user: dict = Depends(get_current_user),
     service: ToolService = Depends(get_tool_service)
 ):
     """
@@ -60,6 +64,7 @@ async def tool_upscale(
 @router.post("/tools/ai-background", response_model=AiBackgroundResponse)
 async def tool_ai_background(
     req: AiBackgroundRequest,
+    current_user: dict = Depends(get_current_user),
     service: ToolService = Depends(get_tool_service)
 ):
     """Pure white e-commerce cutout or smart studio background synthesis."""
@@ -139,6 +144,7 @@ async def get_ai_background_templates():
 @router.post("/tools/ai-expand", response_model=AiExpandResponse)
 async def tool_ai_expand(
     req: AiExpandRequest,
+    current_user: dict = Depends(get_current_user),
     service: ToolService = Depends(get_tool_service)
 ):
     """Generative canvas outpainting and aspect ratio extension."""
@@ -147,6 +153,7 @@ async def tool_ai_expand(
 @router.post("/tools/product-detail", response_model=ProductDetailResponse)
 async def tool_product_detail(
     req: ProductDetailRequest,
+    current_user: dict = Depends(get_current_user),
     service: ToolService = Depends(get_tool_service)
 ):
     """E-commerce product isolation on luxury studio pedestal."""
@@ -155,6 +162,7 @@ async def tool_product_detail(
 @router.post("/tools/product-pack", response_model=ProductPackResponse)
 async def tool_product_pack(
     req: ProductDetailRequest,
+    current_user: dict = Depends(get_current_user),
     service: ToolService = Depends(get_tool_service)
 ):
     """
@@ -166,6 +174,7 @@ async def tool_product_pack(
 @router.post("/tools/marketing-poster", response_model=MarketingPosterResponse)
 async def tool_marketing_poster(
     req: MarketingPosterRequest,
+    current_user: dict = Depends(get_current_user),
     service: ToolService = Depends(get_tool_service)
 ):
     """Commercial marketing promotional poster layout engine."""
@@ -175,6 +184,7 @@ async def tool_marketing_poster(
 @router.post("/tools/remove-object", response_model=RemoveObjectResponse)
 async def tool_remove_object(
     req: RemoveObjectRequest,
+    current_user: dict = Depends(get_current_user),
     service: ToolService = Depends(get_tool_service)
 ):
     """
@@ -186,6 +196,7 @@ async def tool_remove_object(
 @router.post("/tools/magic-grab", response_model=MagicGrabResponse)
 async def tool_magic_grab(
     req: MagicGrabRequest,
+    current_user: dict = Depends(get_current_user),
     service: ToolService = Depends(get_tool_service)
 ):
     """
@@ -197,6 +208,7 @@ async def tool_magic_grab(
 @router.post("/tools/colorize", response_model=ColorizeResponse)
 async def tool_colorize(
     req: ColorizeRequest,
+    current_user: dict = Depends(get_current_user),
     service: ToolService = Depends(get_tool_service)
 ):
     """
@@ -210,14 +222,17 @@ async def tool_history(
     user_id: Optional[str] = Query(None),
     tool_type: Optional[str] = Query(None),
     limit: int = Query(20),
-    offset: int = Query(0)
+    offset: int = Query(0),
+    current_user: dict = Depends(get_current_user),
 ):
-    """Retrieves tool generation history for the current user."""
+    """Retrieves tool generation history for the authenticated user."""
     try:
         admin = get_supabase_admin()
+        auth_uid = current_user.get("user_id")
+        effective_uid = user_id if (current_user.get("is_dev") and user_id) else auth_uid
         query = admin.from_("jobs").select("*").order("created_at", desc=True).limit(limit).offset(offset)
-        if user_id and user_id not in ("undefined", "null", "default", "guest"):
-            query = query.eq("user_id", user_id)
+        if effective_uid and effective_uid not in ("undefined", "null", "default", "guest"):
+            query = query.eq("user_id", effective_uid)
         if tool_type and tool_type not in ("all", "ALL", ""):
             query = query.eq("tool_applied", tool_type)
         res = query.execute()

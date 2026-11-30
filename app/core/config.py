@@ -49,6 +49,7 @@ class Settings(BaseSettings):
     LOCAL_SDXL_GUIDANCE: float = 0.0
 
     AES_SECRET_KEY: str = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+    ALLOWED_ORIGINS: str = ""
     STRIPE_SECRET_KEY: str = ""
     STRIPE_WEBHOOK_SECRET: str = ""
     REDIS_URL: str = "redis://localhost:6379/0"

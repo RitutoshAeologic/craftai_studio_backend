@@ -379,7 +379,7 @@ class ToolService:
         if not target_url and not getattr(req, "image_base64", None):
             raise ValidationException("Please upload or provide an image to remove the background.")
         try:
-            logger.info(f"[Tool: Background Removal] Processing: {target_url[:80]}...")
+            logger.info(f"[Tool: Background Removal] Processing: {(target_url or 'base64')[:80]}...")
             if getattr(req, 'image_base64', None):
                 b64 = req.image_base64.split(",", 1)[-1] if "," in req.image_base64 else req.image_base64
                 input_bytes = self._normalize_image_orientation(base64.b64decode(b64))
@@ -688,7 +688,7 @@ class ToolService:
         if not target_url and not getattr(req, "image_base64", None):
             raise ValidationException("Please upload or provide an image to generate an AI background.")
         try:
-            logger.info(f"[Tool: AI Background] Mode: {req.mode} | Processing: {target_url[:80]}...")
+            logger.info(f"[Tool: AI Background] Mode: {req.mode} | Processing: {(target_url or 'base64')[:80]}...")
             if getattr(req, 'image_base64', None):
                 b64 = req.image_base64.split(",", 1)[-1] if "," in req.image_base64 else req.image_base64
                 input_bytes = base64.b64decode(b64)
@@ -1068,7 +1068,7 @@ class ToolService:
         engine = (req.engine or "diffusion").lower().strip()
 
         try:
-            logger.info(f"[Tool: AI Expand] Target Ratio: {target_ratio} | Alignment: {alignment} | Engine: {engine} | Processing: {target_url[:80]}...")
+            logger.info(f"[Tool: AI Expand] Target Ratio: {target_ratio} | Alignment: {alignment} | Engine: {engine} | Processing: {(target_url or 'base64')[:80]}...")
             if getattr(req, 'image_base64', None):
                 b64 = req.image_base64.split(",", 1)[-1] if "," in req.image_base64 else req.image_base64
                 input_bytes = self._normalize_image_orientation(base64.b64decode(b64))
@@ -1249,7 +1249,7 @@ class ToolService:
         if not target_url and not getattr(req, "image_base64", None):
             raise ValidationException("Please upload or provide a product photo.")
         try:
-            logger.info(f"[Tool: Product Detail] Name: {req.product_name} | Processing: {target_url[:80]}...")
+            logger.info(f"[Tool: Product Detail] Name: {req.product_name} | Processing: {(target_url or 'base64')[:80]}...")
             if getattr(req, 'image_base64', None):
                 b64 = req.image_base64.split(",", 1)[-1] if "," in req.image_base64 else req.image_base64
                 input_bytes = self._normalize_image_orientation(base64.b64decode(b64))
@@ -1437,7 +1437,7 @@ class ToolService:
         if not target_url and not getattr(req, "image_base64", None):
             raise ValidationException("Please upload or provide a product photo.")
         try:
-            logger.info(f"[Tool: Product Pack] Name: {req.product_name} | Processing: {target_url[:80]}...")
+            logger.info(f"[Tool: Product Pack] Name: {req.product_name} | Processing: {(target_url or 'base64')[:80]}...")
             if getattr(req, 'image_base64', None):
                 b64 = req.image_base64.split(",", 1)[-1] if "," in req.image_base64 else req.image_base64
                 input_bytes = self._normalize_image_orientation(base64.b64decode(b64))
@@ -1711,7 +1711,7 @@ class ToolService:
             raise ValidationException("Please upload or provide an image to erase an object from.")
         mask_target = req.mask_url or req.maskUrl
         try:
-            logger.info(f"[Tool: Object Eraser] Inpainting target: {target_url[:80]}...")
+            logger.info(f"[Tool: Object Eraser] Inpainting target: {(target_url or 'base64')[:80]}...")
             if req.image_base64:
                 b64 = req.image_base64.split(",", 1)[-1] if "," in req.image_base64 else req.image_base64
                 image_bytes = self._normalize_image_orientation(base64.b64decode(b64))
@@ -1774,7 +1774,7 @@ class ToolService:
             raise ValidationException("Please upload or provide an image for Magic Grab.")
         mask_target = req.mask_url or req.maskUrl
         try:
-            logger.info(f"[Tool: Magic Grab] Lifting subject: {target_url[:80]}...")
+            logger.info(f"[Tool: Magic Grab] Lifting subject: {(target_url or 'base64')[:80]}...")
             if req.image_base64:
                 b64 = req.image_base64.split(",", 1)[-1] if "," in req.image_base64 else req.image_base64
                 image_bytes = self._normalize_image_orientation(base64.b64decode(b64))
@@ -1863,7 +1863,7 @@ class ToolService:
         if not target_url and not getattr(req, "image_base64", None):
             raise ValidationException("Please upload or provide a photo to colorize.")
         try:
-            logger.info(f"[Tool: Colorize] Restoring color for: {target_url[:80]}...")
+            logger.info(f"[Tool: Colorize] Restoring color for: {(target_url or 'base64')[:80]}...")
             if req.image_base64:
                 b64 = req.image_base64.split(",", 1)[-1] if "," in req.image_base64 else req.image_base64
                 image_bytes = self._normalize_image_orientation(base64.b64decode(b64))

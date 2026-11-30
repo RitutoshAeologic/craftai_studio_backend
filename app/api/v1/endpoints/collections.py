@@ -145,13 +145,19 @@ async def get_collection_items(
     collection_id: str,
     current_user: dict = Depends(get_current_user)
 ):
-    """Lists items inside a collection."""
+    """Lists items inside a collection owned by the authenticated user."""
     user_id = current_user.get("user_id")
+    is_dev = bool(current_user.get("is_dev"))
     try:
         admin = get_supabase_admin()
+        col_res = admin.table("collections").select("id, user_id").eq("id", collection_id).maybe_single().execute()
+        if col_res and col_res.data:
+            if not is_dev and col_res.data.get("user_id") != user_id:
+                raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Access denied")
         res = admin.table("collection_items")\
             .select("*")\
             .eq("collection_id", collection_id)\
+            .eq("user_id", user_id)\
             .order("created_at", desc=True)\
             .execute()
         if res.data and len(res.data) > 0:
@@ -173,9 +179,14 @@ async def get_collection_items(
                 total=len(res.data),
                 items=res.data
             )
+    except HTTPException:
+        raise
     except Exception as e:
         logger.warning(f"[Collections] Supabase items query: {e}. Using dev store.")
 
+    mock_owner = next((c for c in _MOCK_COLLECTIONS if c["id"] == collection_id), None)
+    if mock_owner and not is_dev and mock_owner.get("user_id") != user_id:
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Access denied")
     items = _MOCK_ITEMS.get(collection_id, [])
     return CollectionItemListResponse(
         collection_id=collection_id,
@@ -189,14 +200,19 @@ async def add_item_to_collection(
     req: CollectionItemAddRequest,
     current_user: dict = Depends(get_current_user)
 ):
-    """Bookmarks an artwork image into a collection."""
+    """Bookmarks an artwork image into a collection owned by the authenticated user."""
     user_id = current_user.get("user_id")
+    is_dev = bool(current_user.get("is_dev"))
     now_iso = datetime.now(timezone.utc).isoformat()
     new_id = str(uuid.uuid4())
 
     target_item_id = req.item_id or req.job_id or req.explore_prompt_id
     try:
         admin = get_supabase_admin()
+        col_res = admin.table("collections").select("id, user_id").eq("id", collection_id).maybe_single().execute()
+        if col_res and col_res.data and not is_dev and col_res.data.get("user_id") != user_id:
+            raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Access denied")
+
         payload = {
             "id": new_id,
             "collection_id": collection_id,
@@ -225,11 +241,17 @@ async def add_item_to_collection(
         admin.table("collections").update({
             "cover_image_url": req.image_url,
             "updated_at": now_iso
-        }).eq("id", collection_id).is_("cover_image_url", "null").execute()
+        }).eq("id", collection_id).eq("user_id", user_id).is_("cover_image_url", "null").execute()
 
         return {"status": "success", "message": "Item bookmarked to collection", "id": new_id}
+    except HTTPException:
+        raise
     except Exception as e:
         logger.warning(f"[Collections] Supabase add item notice: {e}. Adding to dev store.")
+
+    mock_owner = next((c for c in _MOCK_COLLECTIONS if c["id"] == collection_id), None)
+    if mock_owner and not is_dev and mock_owner.get("user_id") != user_id:
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Access denied")
 
     if collection_id not in _MOCK_ITEMS:
         _MOCK_ITEMS[collection_id] = []
@@ -257,17 +279,25 @@ async def remove_item_from_collection(
     item_id: str,
     current_user: dict = Depends(get_current_user)
 ):
-    """Removes an item from a collection."""
+    """Removes an item from a collection owned by the authenticated user."""
+    user_id = current_user.get("user_id")
+    is_dev = bool(current_user.get("is_dev"))
     try:
         admin = get_supabase_admin()
-        admin.table("collection_items")\
+        del_q = admin.table("collection_items")\
             .delete()\
             .eq("collection_id", collection_id)\
-            .or_(f"id.eq.{item_id},job_id.eq.{item_id},explore_prompt_id.eq.{item_id},item_id.eq.{item_id}")\
-            .execute()
+            .or_(f"id.eq.{item_id},job_id.eq.{item_id},explore_prompt_id.eq.{item_id},item_id.eq.{item_id}")
+        if not is_dev and user_id:
+            del_q = del_q.eq("user_id", user_id)
+        del_q.execute()
         return {"status": "success", "message": "Item removed from collection"}
     except Exception as e:
         logger.warning(f"[Collections] Supabase delete item notice: {e}. Updating dev store.")
+
+    mock_owner = next((c for c in _MOCK_COLLECTIONS if c["id"] == collection_id), None)
+    if mock_owner and not is_dev and mock_owner.get("user_id") != user_id:
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Access denied")
 
     if collection_id in _MOCK_ITEMS:
         _MOCK_ITEMS[collection_id] = [
@@ -285,15 +315,23 @@ async def delete_collection(
     collection_id: str,
     current_user: dict = Depends(get_current_user)
 ):
-    """Deletes a collection folder."""
+    """Deletes a collection folder owned by the authenticated user."""
+    user_id = current_user.get("user_id")
+    is_dev = bool(current_user.get("is_dev"))
     try:
         admin = get_supabase_admin()
-        admin.table("collections").delete().eq("id", collection_id).execute()
+        del_q = admin.table("collections").delete().eq("id", collection_id)
+        if not is_dev and user_id:
+            del_q = del_q.eq("user_id", user_id)
+        del_q.execute()
         return {"status": "success", "message": "Collection deleted"}
     except Exception as e:
         logger.warning(f"[Collections] Supabase delete collection: {e}. Updating dev store.")
 
     global _MOCK_COLLECTIONS
+    mock_owner = next((c for c in _MOCK_COLLECTIONS if c["id"] == collection_id), None)
+    if mock_owner and not is_dev and mock_owner.get("user_id") != user_id:
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Access denied")
     _MOCK_COLLECTIONS = [c for c in _MOCK_COLLECTIONS if c["id"] != collection_id]
     if collection_id in _MOCK_ITEMS:
         del _MOCK_ITEMS[collection_id]

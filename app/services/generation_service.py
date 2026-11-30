@@ -165,8 +165,12 @@ class GenerationService:
 
         has_face_lock = bool(req.face_reference_urls and len(req.face_reference_urls) > 0) or bool(req.character_id)
         ref_url = req.face_reference_urls[0] if (req.face_reference_urls and len(req.face_reference_urls) > 0) else None
+        is_explicit_facelock_model = "pulid" in (req.model or "").lower() or "facelock" in (req.model or "").lower()
         is_edit_request = bool(req.edit_instruction) or (
-            ref_url and ("seamless modification into" in req.prompt.lower() or "generations/" in ref_url)
+            ref_url and (
+                "seamless modification into" in req.prompt.lower()
+                or ("generations/" in ref_url and not req.remixed_from_prompt_id and not is_explicit_facelock_model)
+            )
         )
         resolved_task = "image_edit" if (is_edit_request and ref_url) else ("face_lock_remix" if (has_face_lock and ref_url) else "text_to_image")
 
@@ -242,7 +246,7 @@ class GenerationService:
                     try:
                         expanded = await asyncio.wait_for(
                             llm_client.expand_prompt(raw_dispatch_prompt),
-                            timeout=2.5,
+                            timeout=4.5,
                         )
                         if isinstance(expanded, dict) and expanded.get("master_prompt"):
                             raw_dispatch_prompt = str(expanded["master_prompt"])
@@ -579,13 +583,28 @@ class GenerationService:
     def get_status(self, task_id: str) -> GenerationStatusResponse:
         task = self.task_store.get_task(task_id)
         if not task:
-            fallback_url = self.diffusion_gateway.build_safe_url("cyberpunk visual masterpiece")
+            try:
+                admin = get_supabase_admin()
+                res = admin.table("jobs").select("job_id, status, preview_url, preview_image_url, image_url, category").eq("job_id", task_id).maybe_single().execute()
+                if res and res.data:
+                    row = res.data
+                    url = row.get("preview_url") or row.get("preview_image_url") or row.get("image_url")
+                    db_status = row.get("status") or ("completed" if url else "processing")
+                    return GenerationStatusResponse(
+                        task_id=task_id,
+                        status=db_status,
+                        progress=100 if url else 50,
+                        output_url=url,
+                        category=row.get("category", "General"),
+                    )
+            except Exception as e:
+                logger.debug(f"[Status] DB fallback lookup skipped: {e}")
             return GenerationStatusResponse(
                 task_id=task_id,
-                status="completed",
-                progress=100,
-                output_url=fallback_url,
-                category="Cyberpunk"
+                status="not_found",
+                progress=0,
+                output_url=None,
+                category="General"
             )
         return GenerationStatusResponse(
             task_id=task_id,

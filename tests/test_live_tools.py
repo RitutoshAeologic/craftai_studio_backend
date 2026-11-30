@@ -1,14 +1,30 @@
 import base64
-import io
 import time
-import requests
 import numpy as np
 import cv2
+import requests
+from fastapi.testclient import TestClient
 
-BASE_URL = "http://127.0.0.1:8000/api/v1"
+from app.main import app
+
+BASE_URL = "/api/v1"
+
+
+def _fetch_output_bytes(client: TestClient, output_url: str) -> bytes:
+    if output_url.startswith("data:image"):
+        raw_b64 = output_url.split(",", 1)[-1]
+        return base64.b64decode(raw_b64)
+    if output_url.startswith("http://127.0.0.1:8000") or output_url.startswith("http://localhost:8000"):
+        path = "/" + output_url.split(":8000/", 1)[-1]
+        return client.get(path).content
+    if output_url.startswith("/"):
+        return client.get(output_url).content
+    return requests.get(output_url, timeout=30).content
+
 
 def test_remove_object_endpoint():
     print("=== Testing /tools/remove-object endpoint ===")
+    client = TestClient(app)
     # 1. Create a 512x512 gradient background with an object (e.g. bright red circle)
     h, w = 512, 512
     x = np.linspace(0, 255, w)
@@ -42,7 +58,7 @@ def test_remove_object_endpoint():
     }
 
     t0 = time.time()
-    resp = requests.post(f"{BASE_URL}/tools/remove-object", json=payload, timeout=30)
+    resp = client.post(f"{BASE_URL}/tools/remove-object", json=payload)
     roundtrip = (time.time() - t0) * 1000
 
     print(f"Status code: {resp.status_code}")
@@ -57,11 +73,7 @@ def test_remove_object_endpoint():
     print(f"Output URL prefix: {output_url[:50]}...")
 
     # Decode returned image to verify circle is gone
-    if output_url.startswith("data:image"):
-        raw_b64 = output_url.split(",", 1)[-1]
-        out_bytes = base64.b64decode(raw_b64)
-    else:
-        out_bytes = requests.get(output_url).content
+    out_bytes = _fetch_output_bytes(client, output_url)
 
     out_img = cv2.imdecode(np.frombuffer(out_bytes, np.uint8), cv2.IMREAD_COLOR)
     assert out_img.shape == (512, 512, 3), f"Unexpected shape: {out_img.shape}"
@@ -77,6 +89,7 @@ def test_remove_object_endpoint():
 
 def test_colorize_endpoint():
     print("=== Testing /tools/colorize endpoint ===")
+    client = TestClient(app)
     # 1. Create a 512x512 grayscale landscape test image (gradient with mountains & sun)
     h, w = 512, 512
     gray = np.zeros((h, w), dtype=np.uint8)
@@ -98,7 +111,7 @@ def test_colorize_endpoint():
     }
 
     t0 = time.time()
-    resp = requests.post(f"{BASE_URL}/tools/colorize", json=payload, timeout=30)
+    resp = client.post(f"{BASE_URL}/tools/colorize", json=payload)
     roundtrip = (time.time() - t0) * 1000
 
     print(f"Status code: {resp.status_code}")
@@ -113,11 +126,7 @@ def test_colorize_endpoint():
     print(f"Output URL prefix: {output_url[:50]}...")
 
     # Decode returned image and verify chromaticity
-    if output_url.startswith("data:image"):
-        raw_b64 = output_url.split(",", 1)[-1]
-        out_bytes = base64.b64decode(raw_b64)
-    else:
-        out_bytes = requests.get(output_url).content
+    out_bytes = _fetch_output_bytes(client, output_url)
 
     out_img = cv2.imdecode(np.frombuffer(out_bytes, np.uint8), cv2.IMREAD_COLOR)
     assert out_img.shape == (512, 512, 3), f"Unexpected shape: {out_img.shape}"

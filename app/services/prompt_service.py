@@ -23,8 +23,9 @@ class PromptService:
         return LLMConfigResponse(
             active_provider=cfg.get("provider", "gemini"),
             fallback_order=cfg.get("fallback_order", ["gemini", "groq", "local"]),
-            available_providers=["gemini", "groq", "openai", "claude", "local"],
+            available_providers=["openrouter", "gemini", "groq", "openai", "claude", "local"],
             model_mappings={
+                "openrouter": cfg.get("openrouter_model", "openai/gpt-4o-mini"),
                 "gemini": cfg.get("gemini_model", "gemini-2.5-flash"),
                 "groq": cfg.get("groq_model", "qwen/qwen3.8-27b"),
                 "openai": cfg.get("openai_model", "gpt-4o-mini"),

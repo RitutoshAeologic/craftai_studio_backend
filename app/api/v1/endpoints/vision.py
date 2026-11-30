@@ -2,6 +2,7 @@ import uuid
 from typing import Optional
 from fastapi import APIRouter, Depends, Query, UploadFile, File as FastAPIFile, HTTPException, Body
 from app.api.deps import get_vision_service, get_storage_provider
+from app.core.auth import get_current_user
 from app.infrastructure.storage.storage_provider import IStorageProvider
 from app.services.vision_service import VisionService
 from app.schemas.vision import VisionScanRequest, VisionScanResponse
@@ -15,6 +16,7 @@ router = APIRouter(tags=["Vision Scanner"])
 async def scan_reference_photo(
     payload: Optional[VisionScanRequest] = Body(None),
     photo_url: Optional[str] = Query(None, description="Public image URL or reference key to scan"),
+    current_user: dict = Depends(get_current_user),
     service: VisionService = Depends(get_vision_service)
 ):
     """
@@ -38,6 +40,7 @@ async def scan_reference_photo(
 @router.post("/upload-reference")
 async def upload_reference_photo(
     file: UploadFile = FastAPIFile(...),
+    current_user: dict = Depends(get_current_user),
     storage: IStorageProvider = Depends(get_storage_provider)
 ):
     try:
@@ -82,6 +85,8 @@ async def upload_reference_photo(
             public_url = f"data:{content_type};base64,{b64}"
 
         return {"url": public_url, "file_path": public_url}
+    except HTTPException:
+        raise
     except Exception as e:
         logger.warning(f"[Storage] Reference upload notice: {e}. Falling back to Data URI.")
         try:
@@ -98,7 +103,8 @@ async def upload_reference_photo(
 
 @router.post("/cleanup-reference")
 async def cleanup_reference_photo(
-    payload: dict = Body(...)
+    payload: dict = Body(...),
+    current_user: dict = Depends(get_current_user)
 ):
     """Zero-Retention endpoint: Explicitly deletes an ephemeral reference photo."""
     url_or_path = (
