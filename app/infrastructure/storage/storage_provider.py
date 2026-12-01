@@ -101,7 +101,7 @@ class SupabaseStorageProvider(IStorageProvider):
                     admin.storage.from_(bucket).upload,
                     subpath,
                     data,
-                    {"content-type": content_type}
+                    {"content-type": content_type, "cache-control": "31536000"}
                 ),
                 timeout=10.0
             )
