@@ -8,11 +8,19 @@ services:
       - .env
     environment:
       PORT: "8000"
+      WEB_WORKERS: "${WEB_WORKERS:-1}"
+      MAX_CONCURRENT_ML_JOBS: "${MAX_CONCURRENT_ML_JOBS:-4}"
       REDIS_URL: "${REDIS_URL:-redis://redis:6379/0}"
     ports:
       - "${PORT:-8000}:8000"
     volumes:
-      - ./storage/generations:/app/storage/generations
+      - ./storage:/app/storage
+      - u2net_models:/root/.u2net
+    logging:
+      driver: "json-file"
+      options:
+        max-size: "10m"
+        max-file: "3"
     restart: unless-stopped
     networks:
       - craftai-network
@@ -22,9 +30,17 @@ services:
     container_name: craftai_backend_redis
     ports:
       - "6379:6379"
+    logging:
+      driver: "json-file"
+      options:
+        max-size: "10m"
+        max-file: "3"
     restart: unless-stopped
     networks:
       - craftai-network
+
+volumes:
+  u2net_models:
 
 networks:
   craftai-network:

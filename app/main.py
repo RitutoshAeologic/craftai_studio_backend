@@ -1,3 +1,6 @@
+import asyncio
+import os
+import time
 from fastapi import FastAPI, Request
 from fastapi.exceptions import RequestValidationError
 from starlette.exceptions import HTTPException as StarletteHTTPException
@@ -7,6 +10,10 @@ from app.core.config import settings
 from app.core.exceptions import AppException
 from app.core.logging import logger
 from app.api.v1.router import api_v1_router
+from app.services.usage_tracker import HEAVY_ML_PATH_MARKERS, usage_tracker
+
+_ML_SEMAPHORE = asyncio.Semaphore(max(1, int(os.getenv("MAX_CONCURRENT_ML_JOBS", "4"))))
+_ML_WAIT_TIMEOUT_S = float(os.getenv("ML_QUEUE_TIMEOUT_SECONDS", "15.0"))
 
 _DEFAULT_AES_KEY = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
 _IS_PRODUCTION = getattr(settings, "ENVIRONMENT", "development").strip().lower() == "production"
@@ -41,6 +48,45 @@ else:
         allow_methods=["*"],
         allow_headers=["*"],
     )
+
+
+@app.middleware("http")
+async def free_tier_usage_middleware(request: Request, call_next):
+    start = time.perf_counter()
+    is_heavy_ml = request.method != "OPTIONS" and any(
+        m in request.url.path.lower() for m in HEAVY_ML_PATH_MARKERS
+    )
+    acquired = False
+    if is_heavy_ml:
+        try:
+            await asyncio.wait_for(_ML_SEMAPHORE.acquire(), timeout=_ML_WAIT_TIMEOUT_S)
+            acquired = True
+        except asyncio.TimeoutError:
+            logger.warning(f"[ML_GUARD] Backpressure 503 on {request.url.path}: ML slots full")
+            return JSONResponse(
+                status_code=503,
+                headers={"Retry-After": "5"},
+                content={
+                    "error": "ServiceBusy",
+                    "message": "AI image processing is currently busy. Please retry in a few seconds.",
+                },
+            )
+    try:
+        response = await call_next(request)
+    finally:
+        if acquired:
+            _ML_SEMAPHORE.release()
+
+    latency_ms = round((time.perf_counter() - start) * 1000.0, 2)
+    try:
+        resp_bytes = int(response.headers.get("content-length") or 0)
+    except ValueError:
+        resp_bytes = 0
+    stats = usage_tracker.record_request(request.url.path, resp_bytes, latency_ms)
+    response.headers["X-Request-Latency-Ms"] = str(latency_ms)
+    response.headers["X-Response-Bytes"] = str(resp_bytes)
+    response.headers["X-FreeTier-Egress-Pct"] = str(stats["egress_pct"])
+    return response
 
 # Enterprise Global Exception Handlers
 @app.exception_handler(RequestValidationError)

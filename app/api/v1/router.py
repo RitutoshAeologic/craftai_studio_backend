@@ -43,6 +43,9 @@ api_v1_router.include_router(categories_router)
 api_v1_router.include_router(models_router)
 
 
+from app.services.usage_tracker import usage_tracker
+
+
 @api_v1_router.get("/health", tags=["Health"])
 def api_v1_health():
     return {
@@ -50,3 +53,9 @@ def api_v1_health():
         "service": "CraftAI Studio Backend",
         "version": "1.0.0"
     }
+
+
+@api_v1_router.get("/usage/free-tier", tags=["Monitoring"])
+def get_free_tier_usage():
+    """Live per-request egress, RAM, Disk, and Free-Tier threshold alert snapshot."""
+    return usage_tracker.get_snapshot()
