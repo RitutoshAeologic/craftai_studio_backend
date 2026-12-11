@@ -128,9 +128,13 @@ async def universal_search(req: UniversalSearchRequest):
     # 1. Attempt Supabase Full-Text Search
     try:
         admin = get_supabase_admin()
-        query = admin.table("explore_prompts").select("*")
+        query = admin.table("explore_prompts").select(
+            "id,title,preview_image_url,preview_url,author_name,author_handle,"
+            "author_avatar,category,model_used,tool_applied,aspect_ratio,"
+            "dimensions,seed,likes_count,total_remixes,remixes_count,created_at"
+        )
 
-        # Full-text search using PostgreSQL GIN index
+        # Trigram GIN-indexed substring search
         if query_str:
             query = query.ilike("title", f"%{query_str}%")
 
@@ -144,6 +148,16 @@ async def universal_search(req: UniversalSearchRequest):
                     expanded_cats.add(c.capitalize())
                     expanded_cats.add(c.title())
                 query = query.in_("category", list(expanded_cats))
+
+        if req.models and "All Models" not in req.models:
+            clean_models = [m for m in req.models if m]
+            if clean_models:
+                query = query.in_("model_used", clean_models)
+
+        if req.tools and len(req.tools) > 0:
+            clean_tools = [t for t in req.tools if t]
+            if clean_tools:
+                query = query.in_("tool_applied", clean_tools)
 
         res = query.order("created_at", desc=True).limit(req.page_size).execute()
         if res.data and len(res.data) > 0:
@@ -163,7 +177,7 @@ async def universal_search(req: UniversalSearchRequest):
                     dimensions=row.get("dimensions", "1024x1024"),
                     seed=row.get("seed", 42),
                     likes_count=row.get("likes_count", 0),
-                    remix_count=row.get("remix_count", 0),
+                    remix_count=row.get("total_remixes") or row.get("remixes_count", 0),
                     created_at=str(row.get("created_at")),
                 ))
             return UniversalSearchResponse(
