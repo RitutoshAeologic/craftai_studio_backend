@@ -16,6 +16,7 @@ from app.infrastructure.clients.huggingface_client import HuggingFaceClient
 from app.infrastructure.clients.onnx_upscaler_client import OnnxUpscalerClient
 from app.infrastructure.storage.task_store import ITaskStore
 from app.infrastructure.storage.storage_provider import IStorageProvider, StorageFactory
+from app.services.moderation_service import ModerationService
 from app.infrastructure.tools import (
     IInpaintEngine,
     IColorizeEngine,
@@ -683,6 +684,10 @@ class ToolService:
         return out_io.getvalue()
 
     async def execute_ai_background(self, req: AiBackgroundRequest) -> AiBackgroundResponse:
+        ModerationService.assert_all_safe([
+            ("ai_background backdrop", getattr(req, "custom_backdrop", None)),
+            ("ai_background mode", getattr(req, "mode", None)),
+        ])
         task_id = f"tool_bg_{uuid.uuid4().hex[:8]}"
         target_url = req.image_url or req.imageUrl
         if not target_url and not getattr(req, "image_base64", None):
@@ -1649,6 +1654,12 @@ class ToolService:
         return out_io.getvalue()
 
     async def generate_marketing_poster(self, req: MarketingPosterRequest) -> MarketingPosterResponse:
+        ModerationService.assert_all_safe([
+            ("poster topic", req.topic),
+            ("poster headline", req.headline),
+            ("poster subtext", req.subtext),
+            ("poster theme", req.theme),
+        ])
         task_id = f"tool_post_{uuid.uuid4().hex[:8]}"
         target_url = req.image_url or req.imageUrl
         try:

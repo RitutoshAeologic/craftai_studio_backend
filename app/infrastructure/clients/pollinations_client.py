@@ -16,7 +16,7 @@ class PollinationsClient(IDiffusionGateway):
         key_param = f"&key={api_key}" if api_key else ""
         return (
             f"{self.base_url}/{safe_prompt}"
-            f"?width={width}&height={height}&model={model}&seed={seed}&nologo=true{key_param}"
+            f"?width={width}&height={height}&model={model}&seed={seed}&nologo=true&safe=true{key_param}"
         )
 
     async def edit_image(

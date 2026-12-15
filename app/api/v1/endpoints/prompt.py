@@ -2,6 +2,7 @@ from fastapi import APIRouter, Depends, HTTPException, status
 from app.api.deps import get_prompt_service
 from app.core.auth import get_current_user
 from app.services.prompt_service import PromptService
+from app.services.moderation_service import ModerationService
 from app.schemas.prompt import (
     PromptExpandRequest,
     PromptExpandResponse,
@@ -26,6 +27,7 @@ async def expand_prompt(
     service: PromptService = Depends(get_prompt_service)
 ):
     """1-Shot prompt expansion utilizing configured multi-LLM tokens and optics enrichment."""
+    ModerationService.assert_safe(req.raw_prompt, context="prompt")
     return await service.expand_prompt(
         raw_prompt=req.raw_prompt,
         starter_chip=req.starter_chip,
@@ -40,6 +42,7 @@ async def compile_chat_delta(
     service: PromptService = Depends(get_prompt_service)
 ):
     """Conversational prompt delta compilation with turn-limit enforcement."""
+    ModerationService.assert_safe(req.user_instruction, context="prompt refinement")
     if req.turn_count > 5:
         raise HTTPException(
             status_code=status.HTTP_429_TOO_MANY_REQUESTS,

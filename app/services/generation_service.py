@@ -27,6 +27,7 @@ from app.services.wallet_service import IWalletService, SupabaseWalletService
 from app.services.classification_service import CategoryClassifier
 from app.core.supabase_client import get_supabase_admin
 from app.core.logging import logger
+from app.services.moderation_service import ModerationService
 
 class GenerationService:
     def __init__(
@@ -189,6 +190,11 @@ class GenerationService:
         return p
 
     async def dispatch(self, req: GenerationDispatchRequest, user_id: Optional[str] = None) -> GenerationDispatchResponse:
+        ModerationService.assert_all_safe([
+            ("generation prompt", req.prompt),
+            ("edit instruction", req.edit_instruction),
+        ])
+        req.negative_prompt = ModerationService.inject_safety_negative_prompt(req.negative_prompt)
         task_id = req.task_id if req.task_id else f"gen_{os.urandom(4).hex()}"
 
         def _is_safe_external_url(url: Optional[str]) -> bool:
