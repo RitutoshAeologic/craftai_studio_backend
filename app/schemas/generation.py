@@ -4,7 +4,11 @@ from pydantic import BaseModel, Field, model_validator
 class GenerationDispatchRequest(BaseModel):
     task_id: Optional[str] = Field(None, description="Client-generated task ID to synchronize WebSocket progress")
     taskId: Optional[str] = None
-    prompt: str = Field(..., min_length=1, max_length=4000, description="Compiled generation prompt")
+    prompt: Optional[str] = Field(None, min_length=1, max_length=4000, description="Compiled generation prompt (optional when template_id is supplied)")
+    template_id: Optional[str] = Field(None, description="Server-side app_templates ID/slug for DRM prompt resolution")
+    templateId: Optional[str] = None
+    choice_id: Optional[str] = Field(None, description="Selected variation choice ID for template_id")
+    choiceId: Optional[str] = None
     character_id: Optional[str] = Field(None, description="Consistent character entity ID")
     characterId: Optional[str] = None
     face_reference_urls: Optional[List[str]] = Field(None, description="Face lock reference photo URLs")
@@ -44,6 +48,14 @@ class GenerationDispatchRequest(BaseModel):
             cid = data.get("character_id") or data.get("characterId")
             if cid:
                 data["character_id"] = str(cid)
+            tpl = data.get("template_id") or data.get("templateId")
+            if tpl:
+                data["template_id"] = str(tpl)
+            ch = data.get("choice_id") or data.get("choiceId")
+            if ch:
+                data["choice_id"] = str(ch)
+            if not data.get("prompt") and not data.get("template_id"):
+                raise ValueError("Either prompt or template_id must be provided.")
             refs = data.get("face_reference_urls") or data.get("faceReferenceUrls")
             if refs is not None:
                 data["face_reference_urls"] = refs

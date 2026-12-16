@@ -1,10 +1,23 @@
-from typing import List, Dict, Any
-from fastapi import APIRouter
-from app.core.supabase_client import get_supabase_admin
+import hashlib
+import json
+from typing import Any, Dict, List, Optional
+
+from fastapi import APIRouter, Query, Request, Response
+
 from app.core.logging import logger
+from app.core.supabase_client import get_supabase_admin
 from app.schemas.category import CategoryItem, CategoryListResponse
 
 router = APIRouter(tags=["Categories & Taxonomy"])
+
+_CACHE_HEADERS = {
+    "Cache-Control": "public, max-age=300, stale-while-revalidate=600",
+}
+
+_CATEGORY_COLUMNS = (
+    "id,slug,name,description,icon_name,keywords,sort_order,is_active,"
+    "app_mode,cover_image_url,religion_tags,language_codes"
+)
 
 # Standard starter categories fallback (parity when Supabase is offline/migrating)
 _FALLBACK_CATEGORIES: List[Dict[str, Any]] = [
@@ -17,6 +30,9 @@ _FALLBACK_CATEGORIES: List[Dict[str, Any]] = [
         "keywords": ["photo", "photograph", "85mm", "portrait", "realistic", "dslr"],
         "sort_order": 1,
         "is_active": True,
+        "app_mode": "pro",
+        "religion_tags": ["all"],
+        "language_codes": ["all"],
     },
     {
         "id": "11111111-0000-0000-0000-000000000002",
@@ -27,6 +43,9 @@ _FALLBACK_CATEGORIES: List[Dict[str, Any]] = [
         "keywords": ["anime", "manga", "ghibli", "makoto shinkai", "cel shaded", "waifu"],
         "sort_order": 2,
         "is_active": True,
+        "app_mode": "pro",
+        "religion_tags": ["all"],
+        "language_codes": ["all"],
     },
     {
         "id": "11111111-0000-0000-0000-000000000003",
@@ -37,6 +56,9 @@ _FALLBACK_CATEGORIES: List[Dict[str, Any]] = [
         "keywords": ["cyberpunk", "neon", "futuristic", "cyborg", "synthwave", "sci-fi"],
         "sort_order": 3,
         "is_active": True,
+        "app_mode": "pro",
+        "religion_tags": ["all"],
+        "language_codes": ["all"],
     },
     {
         "id": "11111111-0000-0000-0000-000000000004",
@@ -47,6 +69,9 @@ _FALLBACK_CATEGORIES: List[Dict[str, Any]] = [
         "keywords": ["3d", "render", "octane", "blender", "unreal engine", "cgi", "pixar"],
         "sort_order": 4,
         "is_active": True,
+        "app_mode": "pro",
+        "religion_tags": ["all"],
+        "language_codes": ["all"],
     },
     {
         "id": "11111111-0000-0000-0000-000000000005",
@@ -57,6 +82,9 @@ _FALLBACK_CATEGORIES: List[Dict[str, Any]] = [
         "keywords": ["character", "portrait", "warrior", "knight", "woman", "man", "hero"],
         "sort_order": 5,
         "is_active": True,
+        "app_mode": "pro",
+        "religion_tags": ["all"],
+        "language_codes": ["all"],
     },
     {
         "id": "11111111-0000-0000-0000-000000000006",
@@ -67,6 +95,9 @@ _FALLBACK_CATEGORIES: List[Dict[str, Any]] = [
         "keywords": ["architecture", "building", "house", "interior", "facade", "villa"],
         "sort_order": 6,
         "is_active": True,
+        "app_mode": "pro",
+        "religion_tags": ["all"],
+        "language_codes": ["all"],
     },
     {
         "id": "11111111-0000-0000-0000-000000000007",
@@ -77,16 +108,40 @@ _FALLBACK_CATEGORIES: List[Dict[str, Any]] = [
         "keywords": ["product", "mockup", "bottle", "packaging", "watch", "sneakers"],
         "sort_order": 7,
         "is_active": True,
+        "app_mode": "pro",
+        "religion_tags": ["all"],
+        "language_codes": ["all"],
     },
 ]
 
+
+def _compute_etag(payload: Dict[str, Any]) -> str:
+    raw = json.dumps(payload, sort_keys=True, separators=(",", ":")).encode("utf-8")
+    return f'"{hashlib.sha256(raw).hexdigest()[:16]}"'
+
+
 @router.get("/categories", response_model=CategoryListResponse)
-async def list_categories():
-    """Returns active taxonomy categories with metadata, icons, and keyword tags."""
+async def list_categories(
+    request: Request,
+    response: Response,
+    mode: Optional[str] = Query(None, pattern="^(pro|basic|both)$"),
+    religion: Optional[str] = Query(None, max_length=32),
+    lang: Optional[str] = Query(None, max_length=12),
+):
+    """Returns active taxonomy categories filtered by mode/religion/language with ETag caching."""
+    items: List[CategoryItem] = []
     try:
         admin = get_supabase_admin()
-        res = admin.table("categories").select("*").eq("is_active", True).order("sort_order").execute()
-        if res.data and len(res.data) > 0:
+        q = admin.table("categories").select(_CATEGORY_COLUMNS).eq("is_active", True)
+        if mode and mode != "both":
+            q = q.in_("app_mode", [mode, "both"])
+        if religion and religion.lower() != "all":
+            q = q.overlaps("religion_tags", [religion.lower(), "all"])
+        if lang and lang.lower() != "all":
+            q = q.overlaps("language_codes", [lang.lower(), "all"])
+
+        res = q.order("sort_order").execute()
+        if res.data:
             items = [
                 CategoryItem(
                     id=str(r.get("id")),
@@ -97,12 +152,31 @@ async def list_categories():
                     keywords=r.get("keywords") or [],
                     sort_order=r.get("sort_order", 0),
                     is_active=r.get("is_active", True),
+                    app_mode=r.get("app_mode", "pro"),
+                    cover_image_url=r.get("cover_image_url"),
+                    religion_tags=r.get("religion_tags") or ["all"],
+                    language_codes=r.get("language_codes") or ["all"],
                 )
                 for r in res.data
             ]
-            return CategoryListResponse(categories=items, total=len(items))
     except Exception as e:
         logger.debug(f"[Categories] Supabase query fallback to starter categories: {e}")
 
-    items = [CategoryItem(**r) for r in _FALLBACK_CATEGORIES]
-    return CategoryListResponse(categories=items, total=len(items))
+    if not items:
+        filtered = [
+            r
+            for r in _FALLBACK_CATEGORIES
+            if not mode or mode == "both" or r.get("app_mode") in (mode, "both")
+        ]
+        items = [CategoryItem(**r) for r in filtered]
+
+    payload = CategoryListResponse(categories=items, total=len(items))
+    etag = _compute_etag(payload.model_dump())
+    for k, v in _CACHE_HEADERS.items():
+        response.headers[k] = v
+    response.headers["ETag"] = etag
+
+    if request.headers.get("if-none-match") == etag:
+        return Response(status_code=304, headers={**_CACHE_HEADERS, "ETag": etag})
+
+    return payload

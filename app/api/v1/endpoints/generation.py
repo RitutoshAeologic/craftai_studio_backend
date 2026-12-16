@@ -1,5 +1,6 @@
 import asyncio
-from fastapi import APIRouter, Depends, WebSocket, BackgroundTasks
+import re
+from fastapi import APIRouter, Depends, WebSocket, BackgroundTasks, HTTPException
 from app.api.deps import get_generation_service
 from app.services.generation_service import GenerationService
 from app.schemas.generation import GenerationDispatchRequest, GenerationDispatchResponse, GenerationStatusResponse
@@ -19,6 +20,40 @@ async def dispatch_generation(
     service: GenerationService = Depends(get_generation_service)
 ):
     """Tier 0 vs Tier 1 dispatcher with Zero-Retention Ephemeral Privacy Auto-Purge & Dual Auth."""
+    if req.template_id:
+        admin = get_supabase_admin()
+        is_uuid = bool(
+            re.match(
+                r"^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$",
+                req.template_id.strip(),
+            )
+        )
+        col = "id" if is_uuid else "slug"
+        tpl_res = (
+            admin.table("app_templates")
+            .select("id,scene_prompt,choices,is_active,category_slug")
+            .eq(col, req.template_id.strip())
+            .maybe_single()
+            .execute()
+        )
+        tpl = tpl_res.data if tpl_res else None
+        if not tpl or not tpl.get("is_active", True):
+            raise HTTPException(status_code=404, detail="Template not found or inactive.")
+        resolved_prompt = (tpl.get("scene_prompt") or "").strip()
+        if req.choice_id and isinstance(tpl.get("choices"), list):
+            for c in tpl["choices"]:
+                if isinstance(c, dict) and str(c.get("id")) == req.choice_id and c.get("prompt"):
+                    resolved_prompt = str(c["prompt"]).strip()
+                    break
+        if not resolved_prompt:
+            raise HTTPException(status_code=400, detail="Template has no generation prompt.")
+        req.prompt = resolved_prompt
+        req.enhance_prompt = False
+        if not req.category and tpl.get("category_slug"):
+            req.category = str(tpl["category_slug"])
+    elif not req.prompt:
+        raise HTTPException(status_code=422, detail="Prompt is required.")
+
     res = await service.dispatch(req, user_id=current_user.get("user_id"))
 
     # Privacy Auto-Purge: Ephemeral reference photos are purged after processing (giving safe window)
