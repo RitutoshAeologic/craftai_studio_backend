@@ -125,7 +125,7 @@ async def list_categories(
     request: Request,
     response: Response,
     mode: Optional[str] = Query(None, pattern="^(pro|basic|both)$"),
-    religion: Optional[str] = Query(None, max_length=32),
+    religion: Optional[str] = Query(None, max_length=128),
     lang: Optional[str] = Query(None, max_length=12),
 ):
     """Returns active taxonomy categories filtered by mode/religion/language with ETag caching."""
@@ -136,7 +136,9 @@ async def list_categories(
         if mode and mode != "both":
             q = q.in_("app_mode", [mode, "both"])
         if religion and religion.lower() != "all":
-            q = q.overlaps("religion_tags", [religion.lower(), "all"])
+            rels = [r.strip().lower() for r in religion.split(",") if r.strip() and r.strip().lower() != "all"]
+            if rels:
+                q = q.overlaps("religion_tags", [*rels, "all"])
         if lang and lang.lower() != "all":
             q = q.overlaps("language_codes", [lang.lower(), "all"])
 

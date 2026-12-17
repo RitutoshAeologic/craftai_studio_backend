@@ -34,7 +34,7 @@ async def list_templates(
     response: Response,
     mode: str = Query("basic", pattern="^(basic|pro)$"),
     category: Optional[str] = Query(None, max_length=64),
-    religion: Optional[str] = Query(None, max_length=32),
+    religion: Optional[str] = Query(None, max_length=128),
     lang: Optional[str] = Query(None, max_length=12),
     q: Optional[str] = Query(None, max_length=120),
     cursor_sort: Optional[int] = Query(None, ge=0),
@@ -56,7 +56,9 @@ async def list_templates(
         if category and category.lower() not in ("all", "ai-trending"):
             query = query.eq("category_slug", category.lower())
         if religion and religion.lower() != "all":
-            query = query.overlaps("religion_tags", [religion.lower(), "all"])
+            rels = [r.strip().lower() for r in religion.split(",") if r.strip() and r.strip().lower() != "all"]
+            if rels:
+                query = query.overlaps("religion_tags", [*rels, "all"])
         if lang and lang.lower() != "all":
             query = query.overlaps("language_codes", [lang.lower(), "all"])
         if q and q.strip():
