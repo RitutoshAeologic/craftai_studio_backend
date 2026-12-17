@@ -134,9 +134,14 @@ async def universal_search(req: UniversalSearchRequest):
             "dimensions,seed,likes_count,total_remixes,remixes_count,created_at"
         )
 
-        # Trigram GIN-indexed substring search
+        # Multi-column substring search across title, category, summary, prompt, and author
         if query_str:
-            query = query.ilike("title", f"%{query_str}%")
+            safe_q = re.sub(r"[,()]", " ", query_str)
+            query = query.or_(
+                f"title.ilike.%{safe_q}%,category.ilike.%{safe_q}%,"
+                f"masked_summary.ilike.%{safe_q}%,prompt.ilike.%{safe_q}%,"
+                f"author_name.ilike.%{safe_q}%"
+            )
 
         if req.categories and len(req.categories) > 0:
             clean_cats = [c for c in req.categories if c and c.lower() != "all"]

@@ -341,6 +341,25 @@ class GenerationService:
             ref_url = None
 
         if extracted_face_tokens:
+            low_tokens = extracted_face_tokens.strip().lower()
+            refusal_markers = (
+                "i cannot",
+                "i can't",
+                "i am sorry",
+                "i'm sorry",
+                "cannot process",
+                "does not contain",
+                "no human face",
+                "unable to",
+                "as an ai",
+            )
+            if any(m in low_tokens for m in refusal_markers):
+                logger.warning(
+                    f"[Face-Lock] Ignoring vision refusal text: {extracted_face_tokens[:120]}"
+                )
+                extracted_face_tokens = None
+
+        if extracted_face_tokens:
             cleaned = re.sub(r'^(using\s+(my\s+)?(uploaded\s+)?photo(\s*,)?\s*)', '', effective_prompt, flags=re.IGNORECASE)
             cleaned = re.sub(r'preserve\s+my\s+identity(\s*,)?\s*', '', cleaned, flags=re.IGNORECASE)
             effective_prompt = f"Portrait of a {extracted_face_tokens}, {cleaned.strip()}"
