@@ -22,6 +22,7 @@ ON CONFLICT (key) DO UPDATE
 SET value = EXCLUDED.value, updated_at = NOW();
 
 ALTER TABLE public.app_settings ENABLE ROW LEVEL SECURITY;
+DROP POLICY IF EXISTS "Public read app settings" ON public.app_settings;
 CREATE POLICY "Public read app settings" ON public.app_settings FOR SELECT USING (true);
 
 -- 1. Wallets Table (Dual-Balance Ledger)
@@ -36,6 +37,7 @@ CREATE TABLE IF NOT EXISTS public.wallets (
 );
 
 ALTER TABLE public.wallets ENABLE ROW LEVEL SECURITY;
+DROP POLICY IF EXISTS "Users can view own wallet" ON public.wallets;
 CREATE POLICY "Users can view own wallet" ON public.wallets FOR SELECT USING (auth.uid() = user_id);
 
 -- 2. Consistent Characters Table (InstantID Face Lock)
@@ -49,6 +51,7 @@ CREATE TABLE IF NOT EXISTS public.characters (
 );
 
 ALTER TABLE public.characters ENABLE ROW LEVEL SECURITY;
+DROP POLICY IF EXISTS "Users manage own characters" ON public.characters;
 CREATE POLICY "Users manage own characters" ON public.characters FOR ALL USING (auth.uid() = user_id);
 
 -- 3. Explore Prompts Marketplace Table
@@ -76,6 +79,7 @@ CREATE INDEX IF NOT EXISTS idx_explore_category_created ON public.explore_prompt
 CREATE INDEX IF NOT EXISTS idx_explore_likes ON public.explore_prompts (likes_count DESC);
 
 ALTER TABLE public.explore_prompts ENABLE ROW LEVEL SECURITY;
+DROP POLICY IF EXISTS "Public prompts viewable by all" ON public.explore_prompts;
 CREATE POLICY "Public prompts viewable by all" ON public.explore_prompts FOR SELECT USING (is_marketplace_public = TRUE);
 
 -- 4. Jobs / Generations Table (Pay-to-Download + Remix Lineage)
@@ -99,12 +103,21 @@ CREATE TABLE IF NOT EXISTS public.jobs (
     created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
 
+-- Ensure columns added in 002 exist even when 001_initial_schema.sql ran first
+ALTER TABLE public.jobs ADD COLUMN IF NOT EXISTS prompt_text TEXT NOT NULL DEFAULT '';
+ALTER TABLE public.jobs ADD COLUMN IF NOT EXISTS aspect_ratio VARCHAR(10) NOT NULL DEFAULT '1:1';
+ALTER TABLE public.jobs ADD COLUMN IF NOT EXISTS seed BIGINT DEFAULT 42;
+ALTER TABLE public.jobs ADD COLUMN IF NOT EXISTS remixed_from_prompt_id UUID REFERENCES public.explore_prompts(id) ON DELETE SET NULL;
+ALTER TABLE public.jobs ADD COLUMN IF NOT EXISTS deleted_at TIMESTAMPTZ DEFAULT NULL;
+
 -- High Performance Partial Indexes (< 5ms at 10M rows)
 CREATE INDEX IF NOT EXISTS idx_jobs_user_created ON public.jobs (user_id, created_at DESC);
 CREATE INDEX IF NOT EXISTS idx_jobs_active_user ON public.jobs (user_id, created_at DESC) WHERE deleted_at IS NULL;
 
 ALTER TABLE public.jobs ENABLE ROW LEVEL SECURITY;
+DROP POLICY IF EXISTS "Users view own jobs" ON public.jobs;
 CREATE POLICY "Users view own jobs" ON public.jobs FOR SELECT USING (auth.uid() = user_id);
+DROP POLICY IF EXISTS "Users update own jobs" ON public.jobs;
 CREATE POLICY "Users update own jobs" ON public.jobs FOR UPDATE USING (auth.uid() = user_id);
 
 -- 5. Royalty Transactions Table (Financial Audit Trail)
@@ -121,6 +134,7 @@ CREATE TABLE IF NOT EXISTS public.royalty_transactions (
 );
 
 ALTER TABLE public.royalty_transactions ENABLE ROW LEVEL SECURITY;
+DROP POLICY IF EXISTS "Users view relevant royalty logs" ON public.royalty_transactions;
 CREATE POLICY "Users view relevant royalty logs" ON public.royalty_transactions FOR SELECT 
     USING (auth.uid() = buyer_user_id OR auth.uid() = creator_user_id);
 

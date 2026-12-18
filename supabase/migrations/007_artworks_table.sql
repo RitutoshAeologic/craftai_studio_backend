@@ -27,14 +27,17 @@ CREATE INDEX IF NOT EXISTS idx_artworks_user_id ON public.artworks(user_id);
 ALTER TABLE public.artworks ENABLE ROW LEVEL SECURITY;
 
 -- 1. Anyone (public anon & authenticated) can view published artworks
+DROP POLICY IF EXISTS "Anyone can view artworks" ON public.artworks;
 CREATE POLICY "Anyone can view artworks" ON public.artworks
     FOR SELECT USING (true);
 
 -- 2. Anyone can insert artworks
+DROP POLICY IF EXISTS "Anyone can insert artworks" ON public.artworks;
 CREATE POLICY "Anyone can insert artworks" ON public.artworks
     FOR INSERT WITH CHECK (true);
 
 -- 3. Only the owner can update their own artworks
+DROP POLICY IF EXISTS "Users can update own artworks" ON public.artworks;
 CREATE POLICY "Users can update own artworks" ON public.artworks
     FOR UPDATE USING (
         auth.uid() = user_id 
@@ -42,6 +45,7 @@ CREATE POLICY "Users can update own artworks" ON public.artworks
     );
 
 -- 4. Only the owner can delete their own artworks
+DROP POLICY IF EXISTS "Users can delete own artworks" ON public.artworks;
 CREATE POLICY "Users can delete own artworks" ON public.artworks
     FOR DELETE USING (auth.uid() = user_id);
 

@@ -20,7 +20,7 @@
 | **Template Engine** | Playwright + Chromium inside FastAPI | **🛠️ FIX (ALTERNATIVE)** | Replace in-process Chromium with **Pillow + CairoSVG** (or Client Canvas + separate isolated worker) to prevent OOM & SSRF. |
 | **Billing & Usage Logs** | `ai_usage_logs` + `idempotency_key` + Reserve/Refund | **🛠️ FIX & ADOPT** | Adopt `ai_usage_logs` & `idempotency_key`; add **Reservation TTL Reaper** + **Creator Royalty** support on existing `wallets`. |
 | **Backend Folder Rewrite** | New `app/modules/...` & new endpoints | **❌ DO NOT ADOPT** | Keep existing `app/api/v1/router.py`, `app/services/`, `app/infrastructure/clients/` so Web & Mobile don't break. |
-| **Duplicate DB Tables** | New `user_credits`, `generated_images` | **❌ DO NOT ADOPT** | Keep existing `wallets`, `wallet_ledger`, `generations`, `explore_prompts`; extend via incremental migration. |
+| **Duplicate DB Tables** | New `user_credits`, `generated_images` | **🛠️ KEEP `wallets`; SELECTIVELY ADOPT `generated_images`** | Keep `wallets` (genuinely superior: supports royalties + free daily balance). Keep `jobs`, and only add `generated_images` if we want multi-variation (4 images/job) & edit version trees. |
 | **Local AI Tools** | Route all edits to Gemini 2.5 Flash Image | **❌ DO NOT ADOPT** | Keep existing zero-API-cost `app/infrastructure/tools/` (`bg_remover`, `upscaler`, `lama_inpaint`, `ddcolor`). |
 
 ---
@@ -111,11 +111,19 @@
 
 ---
 
-### Fix 6: Existing Schema & Codebase Alignment (Only Adopt What's Genuinely Better)
-Rather than breaking Web & Mobile by renaming tables or rewriting folders, we take a **clean additive migration** approach:
-* **Adopt TL's genuinely useful new tables:** `ai_providers`, `ai_models`, `ai_usage_logs` (and `templates` / `compositions` when Phase 4 begins).
-* **Keep our live tables & extend them:** Keep `wallets`, `wallet_ledger`, `generations`, `explore_prompts`, `artworks`, `remix_sessions` — just add missing columns (`provider_id`, `model_id`, `actual_cost`, `idempotency_key`, `parent_generation_id`, `version`) via Migration `010`.
-* **Keep existing API routes:** Maintain `/api/v1/prompt-engineering/*` and root aliases in `app/api/v1/router.py`; add new endpoints (`/models`, `/compositions`) alongside them without breaking Web or Mobile.
+### Fix 6: Existing Schema & Codebase Alignment (Genuine Value Check)
+Hum sirf wahi changes adopt karenge jo genuinely better hain (even if backend + frontend dono update karne padein):
+
+1. **Why Keep `wallets` (Do NOT Replace with `user_credits`):**
+   * Hamari existing `public.wallets` table mein `purchased_balance`, `earned_royalty_balance`, `free_daily_balance`, `total_generations`, aur `total_royalties_earned` (`CHECK >= 0`) already hain.
+   * TL ki `user_credits` (`available_credits`, `used_credits`) isse **chhoti/incomplete** hai — usko adopt karne se hamara Creator Royalty aur Free Daily Credits logic toot jayega. Isliye `wallets` hi genuinely best schema hai.
+2. **When `generated_images` IS Genuinely Better than Keeping Everything in `jobs`:**
+   * Hamari `public.jobs` table mein abhi **1 job = 1 image** (`preview_url`, `master_url` directly `jobs` par hain).
+   * Agar humein **1 prompt se 4 variations** generate karwane hain ya **Image Editing version history (`v1 -> v2 -> v3`)** clean rakhni hai, toh TL ka **`jobs` (job tracking) + `generated_images` (output assets with `parent_image_id` / `image_version`)** split genuinely zyada scalable hai!
+   * **Clean Adoption Path:** `public.jobs` ko hi job table rakhein (add `idempotency_key`, `provider_id`, `model_id`, `actual_cost`, `reserved_until`), aur `generated_images` table add karein jab multi-variation / edit-tree launch karein (backend + frontend dono update karke).
+3. **Other Genuinely Valuable Additions:**
+   * Adopt `ai_providers`, `ai_models`, `ai_usage_logs` tables via Migration `010`.
+   * Keep existing `/api/v1/prompt-engineering/*` + root aliases in `app/api/v1/router.py`, aur naye endpoints (`/models`, `/compositions`) isi router mein add karein.
 
 ---
 
@@ -232,3 +240,109 @@ Keeps all existing Web & Mobile fields intact while adding TL's routing & billin
 4. **OpenRouter Alternative:** Don't force OpenRouter on every request—use `enhance_prompt: bool` so curated templates skip it (saving 2–4s latency and avoiding prompt drift) with a 2.5s timeout fallback.
 5. **Playwright Alternative:** Avoid running headless Chromium inside FastAPI (high RAM + SSRF risk). Use Client Canvas preview + **Pillow + CairoSVG** for server export (or isolate Playwright into a separate sandboxed worker if complex HTML templates are strictly needed later).
 6. **DB & Repo Alignment:** Keep live `wallets`, `generations`, `explore_prompts`, local `tools/`, and `/api/v1/*` routes intact; adopt `ai_providers`, `ai_models`, `ai_usage_logs`, and `idempotency_key` via an additive Migration `010`.
+7. **User Model Choice vs. Feature-Based Routing:** Clarify whether users keep explicit model selection (`flux`, `gemini`, `chatgpt` + text LLM choice) or move to hidden feature/quality tiers (`Auto`), and how incompatible selections (e.g., FLUX for image editing) should behave.
+
+---
+
+## 6. Open Queries for TL: User-Based Model Choice vs. Feature-Based Routing
+
+### Current Implementation vs. TL Proposal
+* **What We Currently Have (Web, Mobile & Backend):**
+  * Users have **explicit model choice** in the UI & API (`GenerationDispatchRequest.model`: `flux`, `gemini`, `chatgpt` with `tier_prices` in `ConfigService`; and `PromptExpandRequest.ai_model`: `gemini`, `groq`, `openai`, `claude`, `local`).
+* **What TL Proposed:**
+  * **Feature-based / Automatic Routing:** Low-cost draft $\rightarrow$ `FLUX.1 Schnell`, Prompt-to-image $\rightarrow$ `GPT Image`, Image Editing $\rightarrow$ `Gemini Flash Image`, HD $\rightarrow$ `GPT Image (fal.ai)`.
+
+### Exact Questions to Confirm with TL
+1. **UI Model Picker — Keep, Hide, or Hybrid (`Auto + Manual Override`)?**
+   * Should we **keep** the user-facing model selector (e.g., *Auto (Recommended)* + manual choice of *FLUX / GPT Image / Gemini*), OR **remove** model names from UI and only expose quality/feature options (*Standard / HD / Edit*)?
+2. **Incompatible Feature + Model Selection Handling:**
+   * If user-based choice stays enabled and a user picks **FLUX.1 Schnell** (`text_to_image` only) for an **Image Editing** or **Face-Lock Remix** task, should the frontend **disable/filter out** incompatible models (driven by `GET /api/v1/models` capabilities), or should the backend **auto-override** to a compatible model (e.g., Gemini / PuLID) with a UI notice?
+3. **Billing on Auto-Override:**
+   * If a user selects a cheaper model (`2.0` credits) and the router switches to a premium/editing model (`3.0–4.0` credits) for capability or fallback reasons, does the user pay the **selected price** or the **actual executed model's price**?
+4. **Text LLM User Choice (`ai_model`) via OpenRouter:**
+   * Currently Prompt Copilot allows choosing `gemini / groq / openai / claude`. Under OpenRouter, should users still be able to pick their preferred Text LLM, or should Text LLM selection become 100% automatic/admin-configured?
+
+---
+
+## 7. Executive Final Review — Additional High-Impact Queries for TL
+
+Before finalizing the implementation roadmap, here are **6 remaining executive-level decisions** to close all product, cost, and infrastructure gaps:
+
+| # | Area | Conflict / Gap Found | Exact Question for TL |
+|---|---|---|---|
+| **1** | **Business Model (Royalty & Download Unlock)** | Our `jobs` & `wallets` support **Creator Royalties** (`author_royalty_cut`) and **Pay-to-Download** (`is_download_unlocked`, `download_cost`). TL's spec assumes pure **Pay-per-Generation**. | Are we keeping **Pay-to-Download + Creator Royalties** on top of the new gateway, or moving to pure **Pay-per-Generation (HD unlocked by default)**? |
+| **2** | **Template Composition Priority (Canva vs. AI Remix)** | TL allocates major backend effort to a **Poster/Banner Template Composition Engine** (HTML/CSS/SVG/Pillow), whereas our live Web/Mobile focus is **AI Generation + Trending Selfie Remix + AI Tools**. | Is the **Banner/Poster Composition Engine** required for the immediate release, or should it be **deferred to a later phase** so we ship the AI Gateway + Face-Lock faster? |
+| **3** | **OpenRouter vs. Existing Direct Text Clients** | `app/infrastructure/clients/` already has direct `gemini_llm_client.py`, `groq_client.py`, `openai_client.py`, `claude_client.py`. | Should **OpenRouter** be the **primary** text gateway (accepting extra hop/markup), or used as a **secondary fallback / multi-model router** alongside our existing fast Groq/Gemini clients? |
+| **4** | **Queue & Realtime Infra (Redis/Celery vs. PG + Realtime)** | Our backend currently uses FastAPI background tasks + WebSocket progress (`WebSocketProgressMessage`), while TL mentions Celery+Redis or a PG queue. | For current scale, should we standardize on **PostgreSQL `FOR UPDATE SKIP LOCKED` + Supabase Realtime / FCM Push**, and defer **Redis + Celery** until concurrent load requires it? |
+| **5** | **Selfie / Reference Photo Privacy & TTL** | Users upload personal selfies (`face_reference_urls`) sent to third-party APIs (`fal.ai` / `OpenAI` / `Gemini`). | Should uploaded user selfies be **auto-deleted after 24h** (privacy TTL) and served to providers via **short-lived signed URLs** instead of public storage paths? |
+| **6** | **Safety Filter / Moderation Refund Policy** | Gemini & OpenAI frequently block benign human portraits/edits due to strict safety filters. | If a provider rejects a request due to moderation *after* credit reservation, should the system **auto-refund 100% of reserved credits** (and optionally auto-retry on a less restrictive provider)? |
+
+---
+
+## 8. Peer Developer Review — What to Merge & What to Fix
+
+A second technical review (`Next.js Full-Stack Architecture & Gap Analysis`) correctly identified our live stacks (`Next.js 15 / React 19`, `Flutter`, `tool_service._render_marketing_poster`, `generation_service._optimize_prompt_for_diffusion`, and `FOR UPDATE` wallet RPCs) and proposed a strong **Dual-Stage Canvas Rendering** pattern. Below is how we merge it while fixing its remaining gaps:
+
+| Peer Review Item | Status | Action / Fix |
+|---|---|---|
+| **Dual-Stage Client Canvas (`Konva.js`) + Backend `Pillow` Export** | **✅ MERGE (WITH FIX)** | Adopt client-side 60fps preview + server-side 300 DPI export, **but enforce normalized `0.0–1.0` coordinates and shared `.ttf` fonts** so Web/Mobile preview and Pillow PNG export match pixel-for-pixel. |
+| **Model Slugs (`dall-e-3`, `imagen-3.0-generate-002`)** | **🛠️ FIX** | Do **not** downgrade to `dall-e-3` (no edit/transparency) or `imagen-3.0` (no editing). Use verified **`gpt-image-1`**, **`gemini-2.5-flash-image`**, **`fal-ai/flux/schnell`**, and **`fal-ai/flux-pulid`**. |
+| **Face Conditioning via Text Descriptors** | **🛠️ FIX** | Gemini Vision text descriptors alone do not lock human likeness. Add dedicated **`fal-ai/flux-pulid` / `InstantID`** adapter for true Selfie-to-Template Face-Lock. |
+| **Roadmap Order (Billing in Phase 4)** | **🛠️ FIX (MOVE TO PHASE 1)** | Move **2-phase credit reservation, `idempotency_key`, and TTL reaper** to **Phase 1** alongside `fal.ai` / `OpenAI` launch—never launch paid APIs without double-spend protection. |
+| **Pollinations Fallback** | **⚠️ DEPRIORITIZE** | Current Pollinations key returns `HTTP 402 Payment Required`; do not rely on it as a guaranteed free fallback. |
+
+---
+
+## 9. Concrete Implementation Plan: Backend, Web & Mobile Changes
+
+### A. Backend (`craftai_studio_backend` — FastAPI + Supabase)
+1. **Database (Incremental Migration `010`):**
+   * Create `ai_providers`, `ai_models` (with `external_model_id`, `tasks`, `supports_facelock`, `supports_negative_prompt`, `aspect_ratio_map`, `credit_cost`), and `ai_usage_logs`.
+   * Extend `public.jobs` with `idempotency_key` (`UNIQUE (user_id, idempotency_key)`), `provider_id`, `model_id`, `actual_cost`, `reserved_until`, `provider_job_id`.
+   * Optionally add `generated_images` (with `parent_image_id`, `image_version`, `preview_url`, `master_url`) when enabling multi-variation & edit history trees.
+   * **Keep** `public.wallets`, `wallet_ledger`, `explore_prompts`, `artworks`, and `remix_sessions`.
+2. **AI Gateway & Clients (`app/infrastructure/clients/`):**
+   * Introduce `ImageProvider` ABC (`generate`, `edit`, `get_job_status`) + `ProviderRegistry` inside `app/infrastructure/clients/`.
+   * Add `fal_client.py` (`fal-ai/flux/schnell` + `fal-ai/flux-pulid` for Face-Lock), `openai_image_client.py` (`gpt-image-1`), `gemini_image_client.py` (`gemini-2.5-flash-image`), and `openrouter_client.py` (with `2.5s` timeout + fallback to existing Groq/Gemini clients).
+   * Preserve `_optimize_prompt_for_diffusion` in `generation_service.py` and keep `app/infrastructure/tools/` (`bg_remover_engine.py`, `lama_inpaint_service.py`, `upscaler_engine.py`, `ddcolor_service.py`) for local zero-cost edits.
+3. **Schemas & Routes (`app/schemas/` & `app/api/v1/`):**
+   * Update `GenerationDispatchRequest` (`app/schemas/generation.py`) with optional `quality` (`economy|standard|premium`), `enhance_prompt: bool = False`, and `idempotency_key`.
+   * Add `GET /api/v1/models` (exposing enabled models, capabilities, and credit prices to Web/Mobile) and keep all existing `/api/v1/prompt-engineering/*` + root routes intact.
+4. **Billing, Security & Composition:**
+   * Implement 2-phase credit hold -> settle/refund RPC + 5-min stale-job Reaper + webhook Ed25519/HMAC verification.
+   * Generate lightweight **WebP `preview_url`** alongside `master_url`.
+   * Upgrade `tool_service._render_marketing_poster` into a dynamic **Pillow + CairoSVG** composite engine reading normalized `0.0–1.0` JSONB layout templates + face-aware smart crop.
+
+---
+
+### B. Web Frontend (`craftai_studio_web` — Next.js 15 / React 19)
+1. **Dynamic Model Selector & Capability Filtering:**
+   * Fetch `GET /api/v1/models` instead of hardcoding `flux / gemini / chatgpt` labels; disable or hide models that don't support the active task (`text_to_image` vs `image_edit` vs `face_lock_remix`).
+   * Display live per-model credit cost (`credit_cost`) and support `Auto (Recommended)` if approved by TL.
+2. **Dispatch Payload & Idempotency (`src/lib/api/backend-client.ts`):**
+   * Generate a client-side `idempotency_key` (UUID per submit click) to prevent double-billing on retries/double-clicks.
+   * Send `enhance_prompt: false` automatically when remixing a curated Trending Template (`remixed_from_prompt_id` present); allow user toggle for freeform prompts.
+3. **Dual-Stage Template Editor (Phase 3 / When Enabled):**
+   * Build interactive `'use client'` template editor using **HTML5 Canvas / `Konva.js`** with `next/font` + shared `.ttf` font files and normalized `0.0–1.0` coordinates.
+   * Send final coordinates + text overrides to FastAPI for **300 DPI Pillow/CairoSVG** master export.
+4. **Image Domains & Realtime:**
+   * Whitelist `fal.media`, `v3.fal.media`, and OpenAI/Supabase CDN domains in `next.config.ts`.
+   * Keep WebSocket progress hook (`ws/generation/{task_id}`) with Supabase `jobs` polling fallback.
+
+---
+
+### C. Mobile Frontend (`craftai_studio_mobile` — Flutter / GetX / Dio)
+1. **Model Selector & Capability UI (`studio_model_sheet.dart` & `studio_controller.dart`):**
+   * Hydrate model chips dynamically from `GET /api/v1/models` (cached locally with `ConfigService` fallback) showing capability tags (*Fast*, *HD*, *Face-Lock*, *Edit*) and credit cost.
+   * Send `idempotency_key` and `enhance_prompt: false` on Trending Template Selfie Remix (`startTemplateRemixGeneration`).
+2. **Prompt & Edit Models (`prompt_expand_model.dart`):**
+   * Support optional structured metadata (`subject`, `environment`, `lighting`, `camera`, `negative_prompt`) while remaining backward-compatible with `master_prompt`.
+3. **Template Canvas & Export (`marketing_poster_sheet.dart`):**
+   * Fetch remote template JSONB layouts (normalized `0.0–1.0` boxes) and render 60fps interactive preview in Flutter (`CustomPainter` / `InteractiveViewer`), calling backend Pillow export for final high-res PNG/PDF.
+4. **Background Resilience:**
+   * Keep Dio retry interceptor (reusing the same `idempotency_key` on network retry so user is never double-charged).
+   * Add **Supabase Realtime / FCM Push Notification** listener so if user backgrounds the app during a 20s+ HD/Face-Lock generation, the result appears reliably when they return.
+
+
+
+

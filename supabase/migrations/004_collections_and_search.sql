@@ -65,6 +65,7 @@ CREATE POLICY "Users manage own collection items" ON public.collection_items
 -- 3. Enhance public.jobs Table with Generation Metadata Columns
 ALTER TABLE public.jobs 
     ADD COLUMN IF NOT EXISTS prompt_text TEXT,
+    ADD COLUMN IF NOT EXISTS prompt TEXT,
     ADD COLUMN IF NOT EXISTS preview_image_url TEXT,
     ADD COLUMN IF NOT EXISTS master_image_url TEXT,
     ADD COLUMN IF NOT EXISTS tool_applied TEXT NOT NULL DEFAULT 'text_to_image',

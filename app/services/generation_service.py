@@ -557,15 +557,37 @@ class GenerationService:
             except Exception as e:
                 logger.warning(f"[Generation] Error generating Pollinations image bytes: {e}")
 
-            if not direct_url:
-                logger.warning("[Generation] Direct serverless bytes unavailable, falling back to safe URL...")
-                direct_url = self.diffusion_gateway.build_safe_url(
-                    prompt=effective_prompt,
-                    width=req.width or 1024,
-                    height=req.height or 1024,
-                    seed=req.seed or 42,
-                    model="flux"
-                )
+        if not direct_url:
+            if user_id and user_id != "00000000-0000-0000-0000-000000000000":
+                try:
+                    admin = get_supabase_admin()
+                    admin.table("ai_usage_logs").insert({
+                        "user_id": user_id,
+                        "task_id": task_id,
+                        "provider_key": active_provider_key,
+                        "model_key": active_model_key,
+                        "operation": resolved_task,
+                        "resolution": f"{req.width or 1024}x{req.height or 1024}",
+                        "provider_cost_usd": 0.0,
+                        "credits_charged": 0.0,
+                        "latency_ms": 0,
+                        "is_fallback_used": True,
+                        "status": "failed",
+                    }).execute()
+                except Exception:
+                    pass
+                if hasattr(self.wallet_service, "settle_or_refund"):
+                    await self.wallet_service.settle_or_refund(
+                        user_id=user_id,
+                        task_id=task_id,
+                        reserved_amount=cost,
+                        actual_cost=0.0,
+                        status="failed",
+                    )
+            raise HTTPException(
+                status_code=503,
+                detail="Image generation is currently unavailable across all AI providers. Your credits were not charged. Please try again.",
+            )
 
         # Determine visual category using multi-stage classifier
         style_hint = (req.structured_metadata or {}).get("style_preset") or (req.structured_metadata or {}).get("style")

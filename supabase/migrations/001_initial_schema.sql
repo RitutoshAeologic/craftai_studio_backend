@@ -16,6 +16,7 @@ CREATE TABLE IF NOT EXISTS public.wallets (
 );
 
 ALTER TABLE public.wallets ENABLE ROW LEVEL SECURITY;
+DROP POLICY IF EXISTS "Users can view own wallet" ON public.wallets;
 CREATE POLICY "Users can view own wallet" ON public.wallets
     FOR SELECT USING (auth.uid() = user_id);
 
@@ -31,6 +32,7 @@ CREATE TABLE IF NOT EXISTS public.characters (
 );
 
 ALTER TABLE public.characters ENABLE ROW LEVEL SECURITY;
+DROP POLICY IF EXISTS "Users manage own characters" ON public.characters;
 CREATE POLICY "Users manage own characters" ON public.characters
     FOR ALL USING (auth.uid() = user_id);
 
@@ -62,6 +64,7 @@ CREATE INDEX IF NOT EXISTS idx_explore_prompts_vector ON public.explore_prompts
 USING ivfflat (prompt_embedding vector_cosine_ops) WITH (lists = 100);
 
 ALTER TABLE public.explore_prompts ENABLE ROW LEVEL SECURITY;
+DROP POLICY IF EXISTS "Public prompts viewable by all" ON public.explore_prompts;
 CREATE POLICY "Public prompts viewable by all" ON public.explore_prompts
     FOR SELECT USING (is_marketplace_public = TRUE);
 
@@ -83,6 +86,7 @@ CREATE TABLE IF NOT EXISTS public.jobs (
 );
 
 ALTER TABLE public.jobs ENABLE ROW LEVEL SECURITY;
+DROP POLICY IF EXISTS "Users view own jobs" ON public.jobs;
 CREATE POLICY "Users view own jobs" ON public.jobs
     FOR SELECT USING (auth.uid() = user_id);
 
@@ -100,5 +104,6 @@ CREATE TABLE IF NOT EXISTS public.royalty_transactions (
 );
 
 ALTER TABLE public.royalty_transactions ENABLE ROW LEVEL SECURITY;
+DROP POLICY IF EXISTS "Users view relevant royalty logs" ON public.royalty_transactions;
 CREATE POLICY "Users view relevant royalty logs" ON public.royalty_transactions
     FOR SELECT USING (auth.uid() = buyer_user_id OR auth.uid() = creator_user_id);

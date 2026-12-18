@@ -3,8 +3,14 @@
 -- Allows public/anon uploads to the 'reference-images' bucket
 -- ====================================================================
 
--- 1. Ensure RLS is active on storage.objects
-ALTER TABLE storage.objects ENABLE ROW LEVEL SECURITY;
+-- 0. Ensure required public storage buckets exist on fresh projects
+INSERT INTO storage.buckets (id, name, public)
+VALUES
+  ('reference-images', 'reference-images', true),
+  ('generations', 'generations', true)
+ON CONFLICT (id) DO NOTHING;
+
+-- 1. Note: RLS is already enabled by default on storage.objects (owned by supabase_storage_admin)
 
 -- 2. Allow public/anon inserts into 'reference-images' bucket
 DROP POLICY IF EXISTS "Allow public uploads to reference-images" ON storage.objects;

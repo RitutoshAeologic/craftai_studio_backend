@@ -6,4 +6,4 @@ CREATE POLICY "Users can delete own jobs"
   ON public.jobs
   FOR DELETE
   TO authenticated
-  USING (auth.uid() = user_id);
+  USING ((SELECT auth.uid()) = user_id);
