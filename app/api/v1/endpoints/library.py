@@ -25,16 +25,18 @@ async def delete_library_job(
         admin = get_supabase_admin()
         is_uuid = bool(re.match(r"^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$", str(job_id)))
 
-        # 1. Lookup job record to resolve image storage path if not passed
+        # 1. Lookup job record to resolve image storage path (scoped to owner)
         if not target_url:
-            query = admin.table("jobs").select("preview_url, master_url, image_url, preview_image_url")
+            query = admin.table("jobs").select("preview_url, preview_image_url, master_image_url")
             if is_uuid:
                 query = query.or_(f"id.eq.{job_id},job_id.eq.{job_id}")
             else:
                 query = query.eq("job_id", job_id)
+            if user_id and user_id not in ("undefined", "null", "guest", "00000000-0000-0000-0000-000000000000"):
+                query = query.eq("user_id", user_id)
             job_res = query.maybe_single().execute()
             if job_res and job_res.data:
-                target_url = job_res.data.get("preview_url") or job_res.data.get("preview_image_url") or job_res.data.get("image_url") or job_res.data.get("master_url")
+                target_url = job_res.data.get("preview_url") or job_res.data.get("preview_image_url") or job_res.data.get("master_image_url")
 
         # 2. Extract relative path and remove from user_generations bucket
         if target_url:
@@ -51,12 +53,12 @@ async def delete_library_job(
                         logger.debug(f"[Library] Storage remove notice: {s_err}")
                     break
 
-        # 3. Delete from collection_items referencing this job
+        # 3. Delete from collection_items referencing this job (scoped to owner)
         try:
-            if is_uuid:
-                admin.table("collection_items").delete().or_(f"job_id.eq.{job_id},item_id.eq.{job_id}").execute()
-            else:
-                admin.table("collection_items").delete().eq("job_id", job_id).execute()
+            col_del = admin.table("collection_items").delete().eq("job_id", job_id)
+            if user_id and user_id not in ("undefined", "null", "guest", "00000000-0000-0000-0000-000000000000"):
+                col_del = col_del.eq("user_id", user_id)
+            col_del.execute()
         except Exception:
             pass
 
@@ -69,10 +71,10 @@ async def delete_library_job(
             delete_query = delete_query.eq("user_id", user_id)
         res = delete_query.execute()
 
-        # Fallback delete by image URL if row exists with null or mismatched job_id
-        if target_url:
+        # Fallback delete by image URL (strictly scoped to owner)
+        if target_url and user_id and user_id not in ("undefined", "null", "guest", "00000000-0000-0000-0000-000000000000"):
             try:
-                admin.table("jobs").delete().or_(f"preview_url.eq.{target_url},preview_image_url.eq.{target_url}").execute()
+                admin.table("jobs").delete().eq("user_id", user_id).or_(f"preview_url.eq.{target_url},preview_image_url.eq.{target_url}").execute()
             except Exception:
                 pass
 

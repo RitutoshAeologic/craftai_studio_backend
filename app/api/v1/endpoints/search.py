@@ -244,11 +244,11 @@ async def get_similar_creations(
     # 1. Attempt Supabase lookup
     try:
         admin = get_supabase_admin()
-        source = admin.table("explore_prompts").select("*").eq("id", card_id).single().execute()
+        source = admin.table("explore_prompts").select("id, category").eq("id", card_id).single().execute()
         if source.data:
             cat = source.data.get("category")
             similar_res = admin.table("explore_prompts")\
-                .select("*")\
+                .select("id, title, preview_image_url, preview_url, author_name, author_handle, author_avatar, category, likes_count, total_remixes, remixes_count")\
                 .eq("category", cat)\
                 .neq("id", card_id)\
                 .order("created_at", desc=True)\

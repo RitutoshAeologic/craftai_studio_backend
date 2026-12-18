@@ -1,4 +1,8 @@
-from fastapi import APIRouter, Depends, Query
+import asyncio
+import os
+import subprocess
+import tempfile
+from fastapi import APIRouter, Depends, File, HTTPException, Query, Response, UploadFile
 from typing import Optional, List, Any
 from app.api.deps import get_tool_service
 from app.core.auth import get_current_user
@@ -240,3 +244,71 @@ async def tool_history(
     except Exception as e:
         logger.warning(f"[Tool: History] Could not load tool history: {e}")
         return []
+
+
+_COMPOSE_VIDEO_SEMAPHORE = asyncio.Semaphore(2)
+
+
+@router.post("/tools/compose-video")
+async def compose_video_overlay(
+    video: UploadFile = File(...),
+    overlay: UploadFile = File(...),
+):
+    """Composites a transparent PNG overlay (photo + text layers) onto an MP4 video via ffmpeg."""
+    video_bytes = await video.read()
+    overlay_bytes = await overlay.read()
+    if not video_bytes or not overlay_bytes:
+        raise HTTPException(status_code=400, detail="Both video and overlay files are required.")
+
+    def _run_ffmpeg() -> bytes:
+        with tempfile.TemporaryDirectory() as tmp:
+            v_path = os.path.join(tmp, "input.mp4")
+            o_path = os.path.join(tmp, "overlay.png")
+            out_path = os.path.join(tmp, "output.mp4")
+            with open(v_path, "wb") as f:
+                f.write(video_bytes)
+            with open(o_path, "wb") as f:
+                f.write(overlay_bytes)
+
+            cmd = [
+                "ffmpeg",
+                "-y",
+                "-i",
+                v_path,
+                "-i",
+                o_path,
+                "-filter_complex",
+                "[1:v][0:v]scale2ref[ovr][base];[base][ovr]overlay=0:0:format=auto",
+                "-c:v",
+                "libx264",
+                "-profile:v",
+                "main",
+                "-level",
+                "4.0",
+                "-preset",
+                "veryfast",
+                "-threads",
+                "2",
+                "-crf",
+                "23",
+                "-pix_fmt",
+                "yuv420p",
+                "-c:a",
+                "copy",
+                "-movflags",
+                "+faststart",
+                out_path,
+            ]
+            proc = subprocess.run(cmd, capture_output=True, text=True, timeout=60)
+            if proc.returncode != 0 or not os.path.exists(out_path):
+                raise RuntimeError(proc.stderr[-300:] if proc.stderr else "ffmpeg failed")
+            with open(out_path, "rb") as f:
+                return f.read()
+
+    try:
+        async with _COMPOSE_VIDEO_SEMAPHORE:
+            out_bytes = await asyncio.to_thread(_run_ffmpeg)
+        return Response(content=out_bytes, media_type="video/mp4")
+    except Exception as e:
+        logger.error(f"[Tool: ComposeVideo] ffmpeg failed: {e}")
+        raise HTTPException(status_code=500, detail="Video composition failed.")

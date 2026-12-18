@@ -147,6 +147,8 @@ async def delete_remix_session(
     """Deletes or archives a Remix Lab session across memory and Supabase."""
     user_id = current_user.get("user_id")
     if session_id in _REMIX_SESSIONS:
+        if _REMIX_SESSIONS[session_id].get("user_id") not in (None, user_id):
+            raise HTTPException(status_code=403, detail="Not authorized to delete this session")
         del _REMIX_SESSIONS[session_id]
 
     try:
@@ -167,7 +169,10 @@ async def get_remix_session(
     current_user: dict = Depends(get_current_user)
 ):
     """Fetches existing Remix Lab session with complete message turn history."""
+    user_id = current_user.get("user_id")
     if session_id in _REMIX_SESSIONS:
+        if _REMIX_SESSIONS[session_id].get("user_id") not in (None, user_id):
+            raise HTTPException(status_code=403, detail="Not authorized to access this session")
         return RemixSessionResponse(**_REMIX_SESSIONS[session_id])
 
     # Try loading from Supabase

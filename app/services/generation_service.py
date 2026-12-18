@@ -255,7 +255,7 @@ class GenerationService:
                 admin = get_supabase_admin()
                 existing_res = (
                     admin.table("jobs")
-                    .select("job_id, status, output_url, image_url, preview_url, model_used, metadata")
+                    .select("job_id, status, preview_url, preview_image_url, master_image_url, model_used, metadata")
                     .eq("user_id", user_id)
                     .eq("idempotency_key", req.idempotency_key)
                     .limit(1)
@@ -626,7 +626,6 @@ class GenerationService:
                     "model_used": "sdxl_lightning" if is_sdxl else "flux",
                     "preview_image_url": direct_url,
                     "preview_url": direct_url,
-                    "master_url": master_url or direct_url,
                     "master_image_url": master_url or direct_url,
                     "tool_applied": "remix" if req.remixed_from_prompt_id else ("face_lock" if has_face_lock else "text_to_image"),
                     "aspect_ratio": f"{req.width}:{req.height}" if req.width and req.height else "1:1",
@@ -686,7 +685,7 @@ class GenerationService:
         if not task:
             try:
                 admin = get_supabase_admin()
-                res = admin.table("jobs").select("job_id, status, preview_url, preview_image_url, image_url, category").eq("job_id", task_id).maybe_single().execute()
+                res = admin.table("jobs").select("job_id, status, preview_url, preview_image_url, category").eq("job_id", task_id).maybe_single().execute()
                 if res and res.data:
                     row = res.data
                     url = row.get("preview_url") or row.get("preview_image_url") or row.get("image_url")

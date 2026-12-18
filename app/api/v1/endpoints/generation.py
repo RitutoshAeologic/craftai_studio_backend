@@ -65,7 +65,7 @@ async def dispatch_generation(
         buyer_id = current_user.get("user_id")
         try:
             admin = get_supabase_admin()
-            orig = admin.table("explore_prompts").select("id, author_id, user_id, title, author_royalty_cut").eq("id", req.remixed_from_prompt_id).maybe_single().execute()
+            orig = admin.table("explore_prompts").select("id, author_id, title, author_royalty_cut").eq("id", req.remixed_from_prompt_id).maybe_single().execute()
             if orig.data:
                 creator_id = orig.data.get("author_id") or orig.data.get("user_id")
                 royalty_cut = float(orig.data.get("author_royalty_cut") or 1.60)

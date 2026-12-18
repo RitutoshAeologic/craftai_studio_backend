@@ -16,7 +16,7 @@ async def delete_account(
     Permanently deletes the authenticated user's Supabase Auth account
     and cascades deletion across wallets, jobs, collections, and characters.
     """
-    user_id = current_user.get("id")
+    user_id = current_user.get("user_id") or current_user.get("id")
     if not user_id or user_id == "00000000-0000-0000-0000-000000000000":
         raise HTTPException(status_code=401, detail="Authentication required to delete account.")
 

@@ -218,7 +218,6 @@ async def add_item_to_collection(
             "collection_id": collection_id,
             "user_id": user_id,
             "image_url": req.image_url,
-            "item_id": target_item_id,
         }
         if req.job_id:
             payload["job_id"] = req.job_id
@@ -233,7 +232,8 @@ async def add_item_to_collection(
                 "collection_id": collection_id,
                 "user_id": user_id,
                 "image_url": req.image_url,
-                "item_id": target_item_id,
+                **({"job_id": req.job_id} if req.job_id else {}),
+                **({"explore_prompt_id": req.explore_prompt_id} if req.explore_prompt_id else {}),
             }
             admin.table("collection_items").insert(safe_payload).execute()
 
@@ -287,7 +287,7 @@ async def remove_item_from_collection(
         del_q = admin.table("collection_items")\
             .delete()\
             .eq("collection_id", collection_id)\
-            .or_(f"id.eq.{item_id},job_id.eq.{item_id},explore_prompt_id.eq.{item_id},item_id.eq.{item_id}")
+            .or_(f"id.eq.{item_id},job_id.eq.{item_id},explore_prompt_id.eq.{item_id}")
         if not is_dev and user_id:
             del_q = del_q.eq("user_id", user_id)
         del_q.execute()
@@ -382,7 +382,7 @@ async def quick_save_bookmark(
             existing = admin.table("collection_items")\
                 .select("id")\
                 .eq("collection_id", col_id)\
-                .or_(f"job_id.eq.{target_id},explore_prompt_id.eq.{target_id},item_id.eq.{target_id}")\
+                .or_(f"job_id.eq.{target_id},explore_prompt_id.eq.{target_id}")\
                 .maybe_single()\
                 .execute()
 
@@ -396,21 +396,12 @@ async def quick_save_bookmark(
                     "collection_id": col_id,
                     "user_id": user_id,
                     "image_url": req.image_url,
-                    "item_id": target_id
                 }
                 if req.job_id:
                     qs_payload["job_id"] = req.job_id
                 if req.explore_prompt_id:
                     qs_payload["explore_prompt_id"] = req.explore_prompt_id
-                try:
-                    admin.table("collection_items").insert(qs_payload).execute()
-                except Exception as insert_err:
-                    admin.table("collection_items").insert({
-                        "collection_id": col_id,
-                        "user_id": user_id,
-                        "image_url": req.image_url,
-                        "item_id": target_id
-                    }).execute()
+                admin.table("collection_items").insert(qs_payload).execute()
                 return {"status": "saved", "is_saved": True, "collection_name": "All Saved"}
     except Exception as e:
         logger.warning(f"[QuickSave] Supabase quick-save notice: {e}. Executing dev store.")
