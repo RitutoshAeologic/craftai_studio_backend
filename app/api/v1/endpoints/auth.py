@@ -1,5 +1,6 @@
 from typing import Optional
 from fastapi import APIRouter, Depends, Header, HTTPException
+from fastapi.responses import HTMLResponse
 from app.core.auth import get_current_user, invalidate_token
 from app.core.supabase_client import get_supabase_admin
 from app.core.logging import logger
@@ -60,3 +61,100 @@ async def sign_out(authorization: Optional[str] = Header(None)):
         "message": "Signed out successfully",
         "cache_cleared": token_invalidated
     }
+
+
+@router.get("/auth/callback", response_class=HTMLResponse)
+async def auth_callback():
+    """
+    Web landing page for Supabase email verification & password recovery links.
+    Automatically attempts to deep-link into CraftAI Studio while providing a
+    user-gesture button so mobile Chrome/Safari and desktop browsers never show
+    a blank page.
+    """
+    html = """<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>CraftAI Studio — Email Verified</title>
+  <style>
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    body {
+      min-height: 100vh;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      padding: 24px;
+      background: radial-gradient(circle at 20% 15%, rgba(168, 85, 247, 0.28), transparent 45%),
+                  radial-gradient(circle at 80% 85%, rgba(251, 146, 60, 0.18), transparent 45%),
+                  #0a0a0f;
+      color: #ffffff;
+      font-family: -apple-system, BlinkMacSystemFont, "Inter", "Segoe UI", Roboto, sans-serif;
+    }
+    .card {
+      width: 100%;
+      max-width: 400px;
+      background: rgba(255, 255, 255, 0.06);
+      border: 1px solid rgba(255, 255, 255, 0.12);
+      border-radius: 28px;
+      padding: 36px 26px;
+      text-align: center;
+      backdrop-filter: blur(24px);
+    }
+    .badge {
+      width: 60px;
+      height: 60px;
+      margin: 0 auto 20px;
+      border-radius: 50%;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      background: linear-gradient(135deg, #c084fc, #fdba74);
+      color: #0a0a0f;
+      font-size: 28px;
+      font-weight: 700;
+    }
+    h1 { font-size: 22px; font-weight: 700; margin-bottom: 10px; }
+    p { font-size: 14px; color: rgba(255, 255, 255, 0.72); line-height: 1.5; margin-bottom: 26px; }
+    .btn {
+      display: block;
+      width: 100%;
+      padding: 16px 20px;
+      border-radius: 999px;
+      background: linear-gradient(90deg, #c084fc, #f472b6, #fdba74);
+      color: #0a0a0f;
+      font-size: 15px;
+      font-weight: 700;
+      text-decoration: none;
+      transition: opacity 0.15s ease;
+    }
+    .btn:active { opacity: 0.85; }
+    .hint { margin-top: 16px; font-size: 12px; color: rgba(255, 255, 255, 0.48); }
+  </style>
+</head>
+<body>
+  <div class="card">
+    <div class="badge">✓</div>
+    <h1 id="title">Email Verified!</h1>
+    <p id="subtitle">Your account is confirmed. Tap below to open CraftAI Studio and sign in.</p>
+    <a id="open-app" class="btn" href="craftaistudio://login-callback">Open CraftAI Studio App</a>
+    <div class="hint">If the app doesn’t open automatically, tap the button above.</div>
+  </div>
+  <script>
+    (function () {
+      var suffix = (window.location.search || "") + (window.location.hash || "");
+      var deepLink = "craftaistudio://login-callback" + suffix;
+      var btn = document.getElementById("open-app");
+      btn.setAttribute("href", deepLink);
+      if (suffix.indexOf("type=recovery") !== -1) {
+        document.getElementById("title").textContent = "Reset Password";
+        document.getElementById("subtitle").textContent = "Tap below to open CraftAI Studio and set your new password.";
+      }
+      setTimeout(function () {
+        window.location.href = deepLink;
+      }, 300);
+    })();
+  </script>
+</body>
+</html>"""
+    return HTMLResponse(content=html)
