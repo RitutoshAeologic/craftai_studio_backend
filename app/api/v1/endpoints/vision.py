@@ -1,6 +1,7 @@
+import time
 import uuid
 from typing import Optional
-from fastapi import APIRouter, Depends, Query, UploadFile, File as FastAPIFile, HTTPException, Body
+from fastapi import APIRouter, BackgroundTasks, Depends, Query, UploadFile, File as FastAPIFile, HTTPException, Body
 from app.api.deps import get_vision_service, get_storage_provider
 from app.core.auth import get_current_user
 from app.infrastructure.storage.storage_provider import IStorageProvider
@@ -11,6 +12,9 @@ from app.services.privacy_service import PrivacyService
 from app.core.logging import logger
 
 router = APIRouter(tags=["Vision Scanner"])
+_MAX_UPLOAD_BYTES = 10 * 1024 * 1024  # 10 MB hard ceiling
+_MAX_REF_DIM = 1280  # Max width/height for reference uploads (saves 95%+ storage)
+_LAST_TTL_CLEANUP_TS = 0.0
 
 @router.post("/vision-scan", response_model=VisionScanResponse)
 async def scan_reference_photo(
@@ -39,31 +43,42 @@ async def scan_reference_photo(
 
 @router.post("/upload-reference")
 async def upload_reference_photo(
+    background_tasks: BackgroundTasks,
     file: UploadFile = FastAPIFile(...),
     current_user: dict = Depends(get_current_user),
     storage: IStorageProvider = Depends(get_storage_provider)
 ):
+    global _LAST_TTL_CLEANUP_TS
     try:
         ext = file.filename.split(".")[-1].lower() if file.filename and "." in file.filename else "png"
         content_type = file.content_type or ("image/png" if ext == "png" else "image/jpeg")
-        content = await file.read()
+        content = await file.read(_MAX_UPLOAD_BYTES + 1)
 
         if not content or len(content) == 0:
             raise HTTPException(status_code=400, detail="Uploaded file is empty (0 bytes). Please select a valid photo.")
+        if len(content) > _MAX_UPLOAD_BYTES:
+            raise HTTPException(status_code=413, detail="Uploaded file exceeds 10 MB limit. Please select a smaller photo.")
 
         try:
             import io
             import numpy as np
-            from PIL import Image
+            from PIL import Image, ImageOps
             pil_img = Image.open(io.BytesIO(content))
             pil_img.verify()
-            # Inspect content contrast / blank check
-            pil_check = Image.open(io.BytesIO(content)).convert("L")
-            if np.std(np.array(pil_check)) < 2.0:
+            # Re-open, normalize EXIF orientation, check contrast, and downscale/compress
+            img = ImageOps.exif_transpose(Image.open(io.BytesIO(content))).convert("RGB")
+            if np.std(np.array(img.convert("L"))) < 2.0:
                 raise HTTPException(
                     status_code=400,
                     detail="The uploaded photo is completely blank or uniform white. Please upload a clear photo with visible content."
                 )
+            if max(img.size) > _MAX_REF_DIM:
+                img.thumbnail((_MAX_REF_DIM, _MAX_REF_DIM), Image.Resampling.LANCZOS)
+            out_buf = io.BytesIO()
+            img.save(out_buf, format="JPEG", quality=85, optimize=True)
+            content = out_buf.getvalue()
+            ext = "jpg"
+            content_type = "image/jpeg"
         except HTTPException:
             raise
         except Exception:
@@ -71,6 +86,11 @@ async def upload_reference_photo(
                 status_code=400,
                 detail="The uploaded file is corrupted or not a valid image format (JPG, PNG, HEIC)."
             )
+
+        now_ts = time.time()
+        if now_ts - _LAST_TTL_CLEANUP_TS > 600:
+            _LAST_TTL_CLEANUP_TS = now_ts
+            background_tasks.add_task(PrivacyService.cleanup_old_references, 30)
 
         public_url = await storage.upload(
             data=content,

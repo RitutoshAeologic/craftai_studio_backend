@@ -26,26 +26,30 @@ class PrivacyService:
             admin = get_supabase_admin()
             paths_to_delete = []
             for u in urls:
-                if "reference-images/" in u:
-                    path = u.split("reference-images/")[-1].split("?")[0]
+                if "user_generations/" in u:
+                    path = u.split("user_generations/")[-1].split("?")[0]
+                    if path:
+                        paths_to_delete.append(path)
+                elif "reference-images/" in u:
+                    path = "reference-images/" + u.split("reference-images/")[-1].split("?")[0]
                     paths_to_delete.append(path)
                 elif u.startswith("user_refs/"):
                     paths_to_delete.append(u)
             if paths_to_delete:
-                admin.storage.from_("reference-images").remove(paths_to_delete)
+                admin.storage.from_("user_generations").remove(paths_to_delete)
                 logger.info(f"[Zero-Retention] Auto-purged {len(paths_to_delete)} temporary reference images: {paths_to_delete}")
         except Exception as e:
             logger.warning(f"[Zero-Retention] Exception while purging reference images: {e}")
 
     @staticmethod
-    def cleanup_old_references(max_age_minutes: int = 15) -> int:
+    def cleanup_old_references(max_age_minutes: int = 30) -> int:
         """Wipes any temporary user references older than max_age_minutes."""
         try:
             admin = get_supabase_admin()
-            files = admin.storage.from_("reference-images").list("user_refs")
+            files = admin.storage.from_("user_generations").list("reference-images")
             now = datetime.now(timezone.utc)
             threshold = now - timedelta(minutes=max_age_minutes)
-            
+
             expired = []
             for f in files:
                 name = f.get("name", "")
@@ -56,14 +60,14 @@ class PrivacyService:
                     try:
                         created_dt = datetime.fromisoformat(created_at_str.replace("Z", "+00:00"))
                         if created_dt < threshold:
-                            expired.append(f"user_refs/{name}")
+                            expired.append(f"reference-images/{name}")
                     except Exception:
-                        expired.append(f"user_refs/{name}")
+                        expired.append(f"reference-images/{name}")
                 else:
-                    expired.append(f"user_refs/{name}")
+                    expired.append(f"reference-images/{name}")
 
             if expired:
-                admin.storage.from_("reference-images").remove(expired)
+                admin.storage.from_("user_generations").remove(expired)
                 logger.info(f"[Zero-Retention TTL] Cleaned up {len(expired)} stale reference photos.")
             return len(expired)
         except Exception as e:

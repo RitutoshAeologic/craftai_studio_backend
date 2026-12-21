@@ -41,11 +41,11 @@ class LocalSDXLClient(IDiffusionEngine):
         return "cpu"
 
     def is_available(self) -> bool:
-        """Checks if PyTorch and diffusers are importable."""
+        """Checks if PyTorch, diffusers, and a GPU accelerator (MPS/CUDA) are available."""
         try:
             import torch
             import diffusers
-            return True
+            return self._determine_device() in ("mps", "cuda")
         except ImportError:
             return False
 

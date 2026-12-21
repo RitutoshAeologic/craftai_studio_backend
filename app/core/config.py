@@ -38,7 +38,7 @@ class Settings(BaseSettings):
     OLLAMA_ENDPOINT: str = "http://127.0.0.1:11434"
 
     # Diffusion Engine (Local MPS / Sidecar Worker / Cloud Gateway)
-    LOCAL_DIFFUSION_ENABLED: bool = True
+    LOCAL_DIFFUSION_ENABLED: bool = False
     DIFFUSION_BACKEND: str = "auto"  # "auto", "sidecar", "local", "huggingface", "pollinations"
     DIFFUSION_SIDECAR_URL: str = "http://127.0.0.1:8001"
     LOCAL_DIFFUSION_ENDPOINT: str = "http://127.0.0.1:8002"
