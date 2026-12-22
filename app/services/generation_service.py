@@ -225,19 +225,21 @@ class GenerationService:
             try:
                 admin = get_supabase_admin()
                 card_res = (
-                    admin.table("explore_cards")
-                    .select("full_prompt")
+                    admin.table("explore_prompts")
+                    .select("masked_prompt_summary, title")
                     .eq("id", req.remixed_from_prompt_id)
                     .limit(1)
                     .execute()
                 )
-                if card_res.data and card_res.data[0].get("full_prompt"):
-                    server_prompt = card_res.data[0]["full_prompt"].strip()
-                    if "ABSOLUTE LOCK" in (req.prompt or ""):
-                        req.prompt = f"DO NOT CHANGE THE HUMAN SUBJECT. HUMAN SUBJECT — ABSOLUTE LOCK. {server_prompt}"
-                    else:
-                        req.prompt = server_prompt
-                    logger.info(f"[Remix] Resolved unmasked server recipe for template {req.remixed_from_prompt_id}")
+                if card_res.data:
+                    row = card_res.data[0]
+                    server_prompt = (row.get("masked_prompt_summary") or row.get("title") or "").strip()
+                    if server_prompt:
+                        if "ABSOLUTE LOCK" in (req.prompt or ""):
+                            req.prompt = f"DO NOT CHANGE THE HUMAN SUBJECT. HUMAN SUBJECT — ABSOLUTE LOCK. {server_prompt}"
+                        else:
+                            req.prompt = server_prompt
+                        logger.info(f"[Remix] Resolved server prompt for template {req.remixed_from_prompt_id}")
             except Exception as e:
                 logger.debug(f"[Remix] Template prompt server lookup skipped: {e}")
 

@@ -20,6 +20,50 @@ router = APIRouter(tags=["Remix Lab"])
 
 # In-memory session store for high-performance sub-second turns & dev fallback
 _REMIX_SESSIONS: Dict[str, Dict[str, Any]] = {}
+_USER_DAILY_TURNS: Dict[str, int] = {}
+DAILY_REMIX_CHAT_CAP = 20
+
+
+def _today_utc_str() -> str:
+    return datetime.now(timezone.utc).strftime("%Y-%m-%d")
+
+
+def _get_user_daily_turns(user_id: Optional[str]) -> int:
+    if not user_id or user_id == "00000000-0000-0000-0000-000000000000":
+        return 0
+    today = _today_utc_str()
+    key = f"{user_id}:{today}"
+    if key in _USER_DAILY_TURNS:
+        return _USER_DAILY_TURNS[key]
+
+    # Seed from Supabase on cold start so restarts cannot bypass daily cap
+    total = 0
+    try:
+        admin = get_supabase_admin()
+        res = (
+            admin.table("remix_sessions")
+            .select("messages")
+            .eq("user_id", user_id)
+            .gte("updated_at", f"{today}T00:00:00+00:00")
+            .execute()
+        )
+        for row in (res.data or []):
+            for m in (row.get("messages") or []):
+                if isinstance(m, dict) and m.get("role") == "user":
+                    ts = str(m.get("created_at") or "")
+                    if ts.startswith(today):
+                        total += 1
+    except Exception as e:
+        logger.debug(f"[Remix] Daily cap Supabase lookup skipped: {e}")
+    _USER_DAILY_TURNS[key] = total
+    return total
+
+
+def _increment_user_daily_turns(user_id: Optional[str]) -> None:
+    if not user_id or user_id == "00000000-0000-0000-0000-000000000000":
+        return
+    key = f"{user_id}:{_today_utc_str()}"
+    _USER_DAILY_TURNS[key] = _get_user_daily_turns(user_id) + 1
 
 DEFAULT_SUGGESTED_CHIPS = [
     "Increase Neon Bokeh",
@@ -275,6 +319,13 @@ async def send_remix_chat_message(
             }
             _REMIX_SESSIONS[session_id] = session
 
+    user_id = current_user.get("user_id")
+    if _get_user_daily_turns(user_id) >= DAILY_REMIX_CHAT_CAP:
+        raise HTTPException(
+            status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+            detail=f"Daily refinement limit reached ({DAILY_REMIX_CHAT_CAP}/day). You can still generate with your current prompt or try again tomorrow."
+        )
+
     if session["turn_count"] >= 5:
         raise HTTPException(
             status_code=status.HTTP_429_TOO_MANY_REQUESTS,
@@ -333,6 +384,7 @@ async def send_remix_chat_message(
     session["current_prompt"] = compiled_prompt
     session["turn_count"] += 1
     session["updated_at"] = assistant_now
+    _increment_user_daily_turns(user_id)
     if req.style_weight is not None:
         session["style_weight"] = req.style_weight
 
