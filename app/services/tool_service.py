@@ -357,7 +357,7 @@ class ToolService:
         orig_gray = np.array(orig_pil.convert("L"))
         if np.std(orig_gray) < 8.0:
             raise ValidationException(
-                f"No distinct {error_subject} found in this photo. Please upload a clear photo containing an identifiable object or product."
+                "We couldn't find a clear main subject in this photo. Please upload a photo of a person, product, or object."
             )
 
     @staticmethod
@@ -369,9 +369,9 @@ class ToolService:
         alpha = cutout_rgba[:, :, 3]
         total = float(alpha.size)
         fg_confident = np.sum(alpha > 180) / total if total > 0 else 0.0
-        if fg_confident < 0.01:
+        if fg_confident < 0.025:
             raise ValidationException(
-                f"No distinct {error_subject} detected in this photo. Please upload a clear photo containing an identifiable object or product."
+                "We couldn't detect a single main subject to separate from the background. Please try a photo with a clearer person, product, or object."
             )
 
     async def remove_background(self, req: RemoveBackgroundRequest) -> RemoveBackgroundResponse:
@@ -427,8 +427,9 @@ class ToolService:
         scale = 4 if scale == 4 else 2
         mode_lower = (mode or "photo").lower()
 
-        target_w = min(orig_w * scale, 4096)
-        target_h = min(orig_h * scale, 4096)
+        eff_scale = min(float(scale), 4096.0 / float(max(orig_w, orig_h)))
+        target_w = max(1, round(orig_w * eff_scale))
+        target_h = max(1, round(orig_h * eff_scale))
 
         img = img.resize((target_w, target_h), resample=Image.Resampling.LANCZOS)
 
@@ -683,6 +684,137 @@ class ToolService:
         bg.convert("RGB").save(out_io, format="PNG", optimize=True)
         return out_io.getvalue()
 
+    async def _try_ai_image_edit(
+        self,
+        input_bytes: bytes,
+        source_url: Optional[str],
+        instruction: str,
+        *,
+        mode: str = "edit_image",
+    ) -> Optional[bytes]:
+        """
+        Hybrid AI image-edit helper.
+        Checks active server keys (Gemini, OpenAI, OpenRouter, Pollinations) at runtime
+        and applies instruction-based editing without requiring a mobile rebuild.
+        Returns None when no paid image-edit key is configured.
+        """
+        clean_instruction = (instruction or "").strip()
+        if not clean_instruction:
+            return None
+
+        if mode == "edit_image":
+            prompt = (
+                "Edit this image according to the instruction while preserving the rest of "
+                f"the scene, composition, lighting, and perspective: {clean_instruction}"
+            )
+        else:
+            prompt = (
+                "Replace or transform ONLY the background/wall area as requested while keeping "
+                f"the foreground subject and room structure natural: {clean_instruction}"
+            )
+
+        ref_url = source_url if (source_url and source_url.startswith("http")) else None
+        temp_ref_url: Optional[str] = None
+        if not ref_url:
+            temp_ref_url = await self._upload_to_supabase(input_bytes, folder="ai_edit_inputs", ext="png")
+            ref_url = temp_ref_url
+
+        try:
+            # 1. Google Gemini / OpenAI via ModelRouter (reads .env + Supabase ai_provider_secrets)
+            try:
+                from app.services.config_service import ConfigService
+                from app.infrastructure.clients.provider_registry import ModelRouter
+
+                router = ModelRouter()
+                for model_key in ("gemini_flash_image", "gpt_image_1"):
+                    cfg, _ = router.resolve_model(model_key, task="image_edit")
+                    pk = (cfg.get("provider_key") or "").lower()
+                    if pk not in ("google", "openai") or not ConfigService.is_provider_configured(pk):
+                        continue
+                    if not ref_url:
+                        continue
+                    res = await router.execute(
+                        model_cfg=cfg,
+                        task="image_edit",
+                        prompt=prompt,
+                        width=1024,
+                        height=1024,
+                        aspect_ratio="1:1",
+                        seed=42,
+                        reference_image_url=ref_url,
+                    )
+                    if res and res.image_bytes and len(res.image_bytes) > 1000:
+                        logger.info(f"[Tool: Hybrid Edit] Succeeded via {pk} ({cfg.get('model_key')})")
+                        return res.image_bytes
+            except Exception as e:
+                logger.warning(f"[Tool: Hybrid Edit] ModelRouter edit skipped/failed: {e}")
+
+            # 2. OpenRouter Multimodal Image Edit (when OPENROUTER_API_KEY is configured)
+            try:
+                from app.services.config_service import ConfigService
+                or_key = ConfigService.get_provider_key("openrouter")
+                if or_key:
+                    b64_src = base64.b64encode(input_bytes).decode("utf-8")
+                    payload = {
+                        "model": "google/gemini-2.5-flash-image",
+                        "modalities": ["image", "text"],
+                        "messages": [
+                            {
+                                "role": "user",
+                                "content": [
+                                    {"type": "image_url", "image_url": {"url": f"data:image/png;base64,{b64_src}"}},
+                                    {"type": "text", "text": prompt},
+                                ],
+                            }
+                        ],
+                    }
+                    headers = {
+                        "Authorization": f"Bearer {or_key}",
+                        "Content-Type": "application/json",
+                    }
+                    async with httpx.AsyncClient(timeout=90.0) as client:
+                        resp = await client.post("https://openrouter.ai/api/v1/chat/completions", json=payload, headers=headers)
+                        if resp.status_code == 200:
+                            msg = (resp.json().get("choices") or [{}])[0].get("message", {})
+                            images = msg.get("images") or []
+                            for img_item in images:
+                                img_url = (img_item.get("image_url") or {}).get("url", "")
+                                if img_url.startswith("data:image") and "," in img_url:
+                                    return base64.b64decode(img_url.split(",", 1)[1])
+                                if img_url.startswith("http"):
+                                    dl = await client.get(img_url)
+                                    if dl.status_code == 200 and len(dl.content) > 1000:
+                                        return dl.content
+                        else:
+                            logger.warning(f"[Tool: Hybrid Edit] OpenRouter HTTP {resp.status_code}: {resp.text[:200]}")
+            except Exception as e:
+                logger.warning(f"[Tool: Hybrid Edit] OpenRouter edit skipped/failed: {e}")
+
+            # 3. Pollinations Kontext Pro (only if POLLINATIONS_API_KEY is configured)
+            try:
+                if getattr(settings, "POLLINATIONS_API_KEY", None) and self.diffusion_gateway:
+                    src_for_poll = ref_url or f"data:image/png;base64,{base64.b64encode(input_bytes).decode('utf-8')}"
+                    poll_bytes = await self.diffusion_gateway.edit_image(
+                        image_url_or_base64=src_for_poll,
+                        prompt=prompt,
+                        seed=42,
+                        model="black-forest-labs/flux.1-kontext-pro",
+                    )
+                    if poll_bytes and len(poll_bytes) > 1000:
+                        logger.info("[Tool: Hybrid Edit] Succeeded via Pollinations Kontext Pro")
+                        return poll_bytes
+            except Exception as e:
+                logger.warning(f"[Tool: Hybrid Edit] Pollinations edit skipped/failed: {e}")
+
+            return None
+        finally:
+            if temp_ref_url:
+                try:
+                    from app.services.privacy_service import PrivacyService
+                    asyncio.create_task(PrivacyService.purge_reference_images([temp_ref_url], delay_seconds=10))
+                except Exception:
+                    pass
+
     async def execute_ai_background(self, req: AiBackgroundRequest) -> AiBackgroundResponse:
         ModerationService.assert_all_safe([
             ("ai_background backdrop", getattr(req, "custom_backdrop", None)),
@@ -703,7 +835,66 @@ class ToolService:
             # Ensure orientation is upright
             input_bytes = self._normalize_image_orientation(input_bytes)
             orig_pil = Image.open(io.BytesIO(input_bytes)).convert("RGB")
-            self._validate_image_has_subject(orig_pil, "foreground subject")
+            req_mode = (req.mode or "pure_white").strip().lower()
+            custom_instruction = (req.custom_backdrop or "").strip()
+
+            # Hybrid Auto-Upgrade: Instruction-based Edit Image (never run rembg cutout on full-scene edits)
+            if req_mode == "edit_image":
+                if not custom_instruction:
+                    raise ValidationException("Please enter an instruction describing what to edit.")
+                edited_bytes = await self._try_ai_image_edit(
+                    input_bytes,
+                    target_url,
+                    custom_instruction,
+                    mode="edit_image",
+                )
+                if not edited_bytes:
+                    raise ValidationException(
+                        "Smart Image Edit is temporarily unavailable right now. Please try again shortly."
+                    )
+                output_url = await self._upload_to_supabase(edited_bytes, folder="ai_edits", ext="png")
+                if not output_url:
+                    b64_str = base64.b64encode(edited_bytes).decode("utf-8")
+                    output_url = f"data:image/png;base64,{b64_str}"
+                return AiBackgroundResponse(
+                    task_id=task_id,
+                    status="completed",
+                    output_url=output_url,
+                    image_url=output_url,
+                    url=output_url,
+                    mode="edit_image",
+                    tokens_consumed=0,
+                    credits_deducted=0,
+                    is_free=False,
+                )
+
+            try:
+                self._validate_image_has_subject(orig_pil, "foreground subject")
+            except ValidationException:
+                if custom_instruction:
+                    edited_bytes = await self._try_ai_image_edit(
+                        input_bytes,
+                        target_url,
+                        custom_instruction,
+                        mode=req_mode,
+                    )
+                    if edited_bytes:
+                        output_url = await self._upload_to_supabase(edited_bytes, folder="ai_backgrounds", ext="png")
+                        if not output_url:
+                            b64_str = base64.b64encode(edited_bytes).decode("utf-8")
+                            output_url = f"data:image/png;base64,{b64_str}"
+                        return AiBackgroundResponse(
+                            task_id=task_id,
+                            status="completed",
+                            output_url=output_url,
+                            image_url=output_url,
+                            url=output_url,
+                            mode=req.mode or "custom_scene",
+                            tokens_consumed=0,
+                            credits_deducted=0,
+                            is_free=False,
+                        )
+                raise
 
             # Smart multi-scale inference for CPU performance
             orig_w, orig_h = orig_pil.size
@@ -736,8 +927,34 @@ class ToolService:
                 full_rgba.save(buf, format="PNG")
                 cutout_bytes = buf.getvalue()
 
-            # Subject detection guard on cutout
-            self._validate_subject(orig_pil, cutout_bytes, "foreground subject")
+            # Subject detection guard on cutout (auto-upgrade room/full-scene custom requests to AI edit if key active)
+            try:
+                self._validate_subject(orig_pil, cutout_bytes, "foreground subject")
+            except ValidationException:
+                if custom_instruction:
+                    edited_bytes = await self._try_ai_image_edit(
+                        input_bytes,
+                        target_url,
+                        custom_instruction,
+                        mode=req_mode,
+                    )
+                    if edited_bytes:
+                        output_url = await self._upload_to_supabase(edited_bytes, folder="ai_backgrounds", ext="png")
+                        if not output_url:
+                            b64_str = base64.b64encode(edited_bytes).decode("utf-8")
+                            output_url = f"data:image/png;base64,{b64_str}"
+                        return AiBackgroundResponse(
+                            task_id=task_id,
+                            status="completed",
+                            output_url=output_url,
+                            image_url=output_url,
+                            url=output_url,
+                            mode=req.mode or "custom_scene",
+                            tokens_consumed=0,
+                            credits_deducted=0,
+                            is_free=False,
+                        )
+                raise
 
             # 1b. Restore any internal holes so NO part of the object is removed
             cutout_pil = Image.open(io.BytesIO(cutout_bytes)).convert("RGBA")
@@ -1611,7 +1828,7 @@ class ToolService:
             if palette:
                 brand_accent = palette[0]
 
-            hero = hero.resize((img_box[2], img_box[3]), resample=Image.Resampling.LANCZOS)
+            hero = ImageOps.fit(hero, (img_box[2], img_box[3]), method=Image.Resampling.LANCZOS)
             # Add cinematic dark gradient overlay
             overlay = Image.new("RGBA", (canvas_w, canvas_h), (0, 0, 0, 0))
             o_draw = ImageDraw.Draw(overlay)

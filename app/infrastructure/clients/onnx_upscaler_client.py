@@ -105,8 +105,9 @@ class OnnxUpscalerClient:
             out_img = Image.fromarray(out_arr)
 
             target_scale = max(2, min(int(scale or 2), 4))
-            target_w = min(orig_w * target_scale, 4096)
-            target_h = min(orig_h * target_scale, 4096)
+            eff_scale = min(float(target_scale), 4096.0 / float(max(orig_w, orig_h)))
+            target_w = max(1, round(orig_w * eff_scale))
+            target_h = max(1, round(orig_h * eff_scale))
 
             # If user requested 2x (or scaled dimension differs from native 4x output), resize cleanly with Lanczos
             if out_img.size != (target_w, target_h):
