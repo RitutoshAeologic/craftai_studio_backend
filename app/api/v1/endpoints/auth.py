@@ -158,7 +158,20 @@ async def auth_callback():
       transition: opacity 0.15s ease;
     }
     .btn:active { opacity: 0.85; }
-    .hint { margin-top: 16px; font-size: 12px; color: rgba(255, 255, 255, 0.48); }
+    .btn-secondary {
+      display: block;
+      width: 100%;
+      margin-top: 12px;
+      padding: 14px 20px;
+      border-radius: 999px;
+      background: rgba(255, 255, 255, 0.08);
+      border: 1px solid rgba(255, 255, 255, 0.14);
+      color: #ffffff;
+      font-size: 14px;
+      font-weight: 600;
+      text-decoration: none;
+    }
+    .hint { margin-top: 16px; font-size: 12px; color: rgba(255, 255, 255, 0.56); line-height: 1.45; }
   </style>
 </head>
 <body>
@@ -167,21 +180,47 @@ async def auth_callback():
     <h1 id="title">Email Verified!</h1>
     <p id="subtitle">Your account is confirmed. Tap below to open CraftAI Studio and sign in.</p>
     <a id="open-app" class="btn" href="craftaistudio://login-callback">Open CraftAI Studio App</a>
-    <div class="hint">If the app doesn’t open automatically, tap the button above.</div>
+    <a id="open-web" class="btn-secondary" href="https://craftaistudio.in/auth/login" style="display:none;">Continue on Web</a>
+    <div id="hint" class="hint">If the app doesn’t open automatically, tap the button above.</div>
   </div>
   <script>
     (function () {
       var suffix = (window.location.search || "") + (window.location.hash || "");
-      var deepLink = "craftaistudio://login-callback" + suffix;
+      var isAndroid = /Android/i.test(navigator.userAgent);
+      var isMobile = /Android|iPhone|iPad|iPod/i.test(navigator.userAgent);
+      var customScheme = "craftaistudio://login-callback" + suffix;
+      var androidIntent = "intent://login-callback" + suffix + "#Intent;scheme=craftaistudio;package=com.aeologic.craftaistudio;end";
+      var deepLink = isAndroid ? androidIntent : customScheme;
+
       var btn = document.getElementById("open-app");
+      var webBtn = document.getElementById("open-web");
+      var hint = document.getElementById("hint");
       btn.setAttribute("href", deepLink);
+
       if (suffix.indexOf("type=recovery") !== -1) {
         document.getElementById("title").textContent = "Reset Password";
         document.getElementById("subtitle").textContent = "Tap below to open CraftAI Studio and set your new password.";
       }
-      setTimeout(function () {
-        window.location.href = deepLink;
-      }, 300);
+
+      if (!isMobile) {
+        webBtn.style.display = "block";
+        hint.textContent = "On desktop or if the mobile app is not installed, use Continue on Web.";
+      }
+
+      btn.addEventListener("click", function () {
+        setTimeout(function () {
+          if (!document.hidden) {
+            webBtn.style.display = "block";
+            hint.textContent = "Could not open the app automatically. Please open CraftAI Studio manually or Continue on Web.";
+          }
+        }, 1200);
+      });
+
+      if (isMobile) {
+        setTimeout(function () {
+          window.location.href = deepLink;
+        }, 300);
+      }
     })();
   </script>
 </body>
