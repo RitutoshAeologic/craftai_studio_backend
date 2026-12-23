@@ -402,6 +402,10 @@ class GenerationService:
         master_url = None
         async def _store_generated(raw_bytes: bytes, prefix: str, allow_local: bool = True) -> Optional[str]:
             nonlocal master_url
+            from app.api.v1.endpoints.auth import is_user_deleted
+            if is_user_deleted(user_id):
+                logger.info(f"[Generation] Aborting storage upload for deleted user {user_id}")
+                return None
             p_url, m_url = await self._upload_preview_and_master(raw_bytes, file_prefix=prefix)
             if not p_url and allow_local:
                 p_url = await self._save_local_media_fallback(raw_bytes, task_id)

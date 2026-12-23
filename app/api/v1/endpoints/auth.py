@@ -7,6 +7,12 @@ from app.core.logging import logger
 
 router = APIRouter(tags=["Auth"])
 
+_DELETED_USER_IDS: set[str] = set()
+
+
+def is_user_deleted(user_id: Optional[str]) -> bool:
+    return bool(user_id and str(user_id) in _DELETED_USER_IDS)
+
 
 @router.delete("/auth/account")
 async def delete_account(
@@ -14,15 +20,38 @@ async def delete_account(
     authorization: Optional[str] = Header(None),
 ):
     """
-    Permanently deletes the authenticated user's Supabase Auth account
-    and cascades deletion across wallets, jobs, collections, and characters.
+    Permanently deletes the authenticated user's Supabase Auth account,
+    purges their generated Storage assets, and cascades DB deletion across
+    wallets, jobs, collections, and characters.
     """
     user_id = current_user.get("user_id") or current_user.get("id")
     if not user_id or user_id == "00000000-0000-0000-0000-000000000000":
         raise HTTPException(status_code=401, detail="Authentication required to delete account.")
 
     try:
+        _DELETED_USER_IDS.add(str(user_id))
         admin = get_supabase_admin()
+        # Best-effort purge of user's Storage assets before cascade deletes `jobs`
+        try:
+            jobs_res = (
+                admin.table("jobs")
+                .select("preview_url, master_url")
+                .eq("user_id", user_id)
+                .execute()
+            )
+            storage_paths = []
+            for row in (jobs_res.data or []):
+                for key in ("preview_url", "master_url"):
+                    u = str(row.get(key) or "")
+                    if "user_generations/" in u:
+                        path = u.split("user_generations/")[-1].split("?")[0]
+                        if path:
+                            storage_paths.append(path)
+            if storage_paths:
+                admin.storage.from_("user_generations").remove(list(set(storage_paths)))
+        except Exception as storage_err:
+            logger.debug(f"[Auth] Storage cleanup skipped during account deletion: {storage_err}")
+
         admin.auth.admin.delete_user(user_id)
         if authorization and authorization.startswith("Bearer "):
             invalidate_token(authorization.split()[1])

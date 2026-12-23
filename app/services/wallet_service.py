@@ -71,24 +71,28 @@ class SupabaseWalletService(IWalletService):
             logger.warning(f"[Wallet] RPC deduction notice ({e}). Falling back to direct wallet table decrement.")
             try:
                 admin = get_supabase_admin()
-                w_res = admin.table("wallets").select("free_daily_balance, purchased_balance").eq("user_id", user_id).single().execute()
+                w_res = admin.table("wallets").select("free_daily_balance, purchased_balance, earned_royalty_balance").eq("user_id", user_id).single().execute()
                 if w_res.data:
                     free_bal = float(w_res.data.get("free_daily_balance") or 0.0)
                     purch_bal = float(w_res.data.get("purchased_balance") or 0.0)
-                    total = free_bal + purch_bal
+                    royalty_bal = float(w_res.data.get("earned_royalty_balance") or 0.0)
+                    total = free_bal + purch_bal + royalty_bal
                     if total < amount:
                         return {"success": False, "error": "Insufficient credits", "current_balance": total}
 
                     new_free = max(0.0, free_bal - amount)
-                    remaining = amount - (free_bal - new_free)
-                    new_purch = max(0.0, purch_bal - remaining)
+                    rem1 = amount - (free_bal - new_free)
+                    new_purch = max(0.0, purch_bal - rem1)
+                    rem2 = rem1 - (purch_bal - new_purch)
+                    new_royalty = max(0.0, royalty_bal - rem2)
 
                     admin.table("wallets").update({
                         "free_daily_balance": new_free,
-                        "purchased_balance": new_purch
+                        "purchased_balance": new_purch,
+                        "earned_royalty_balance": new_royalty,
                     }).eq("user_id", user_id).execute()
 
-                    return {"success": True, "deducted": amount, "remaining_balance": new_free + new_purch}
+                    return {"success": True, "deducted": amount, "remaining_balance": new_free + new_purch + new_royalty}
             except Exception as e2:
                 logger.error(f"[Wallet] Table decrement failed: {e2}")
 
@@ -138,7 +142,7 @@ class SupabaseWalletService(IWalletService):
                 purch = float(res.data.get("purchased_balance") or 0.0)
                 royalty = float(res.data.get("earned_royalty_balance") or 0.0)
                 return {
-                    "total_balance": free + purch,
+                    "total_balance": free + purch + royalty,
                     "free_daily_balance": free,
                     "purchased_balance": purch,
                     "earned_royalty_balance": royalty,

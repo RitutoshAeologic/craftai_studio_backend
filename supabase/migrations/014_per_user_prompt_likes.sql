@@ -35,6 +35,7 @@ GRANT ALL ON public.prompt_likes TO service_role;
 -- and preventing duplicate increments/decrements.
 CREATE OR REPLACE FUNCTION public.toggle_prompt_like(prompt_id UUID, is_liked BOOLEAN)
 RETURNS INT AS $$
+#variable_conflict use_column
 DECLARE
     v_uid UUID := auth.uid();
     v_changed BOOLEAN := FALSE;

@@ -253,6 +253,7 @@ _COMPOSE_VIDEO_SEMAPHORE = asyncio.Semaphore(2)
 async def compose_video_overlay(
     video: UploadFile = File(...),
     overlay: UploadFile = File(...),
+    current_user: dict = Depends(get_current_user),
 ):
     """Composites a transparent PNG overlay (photo + text layers) onto an MP4 video via ffmpeg."""
     video_bytes = await video.read()

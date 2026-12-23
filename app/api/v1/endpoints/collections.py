@@ -442,7 +442,7 @@ async def get_bookmark_status(
         res = admin.table("collection_items")\
             .select("collection_id")\
             .eq("user_id", user_id)\
-            .or_(f"job_id.eq.{target_id},explore_prompt_id.eq.{target_id},item_id.eq.{target_id}")\
+            .or_(f"job_id.eq.{target_id},explore_prompt_id.eq.{target_id}")\
             .execute()
         if res.data is not None:
             col_ids = [r["collection_id"] for r in res.data]
