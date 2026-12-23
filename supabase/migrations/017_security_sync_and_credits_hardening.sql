@@ -76,6 +76,8 @@ CREATE POLICY "Users manage own remix_sessions"
 -- 5. Restrict reference-images storage uploads/updates to authenticated users only
 DROP POLICY IF EXISTS "Allow public uploads to reference-images" ON storage.objects;
 DROP POLICY IF EXISTS "Allow public updates to reference-images" ON storage.objects;
+DROP POLICY IF EXISTS "Authenticated upload reference-images" ON storage.objects;
+DROP POLICY IF EXISTS "Authenticated update reference-images" ON storage.objects;
 CREATE POLICY "Authenticated upload reference-images"
     ON storage.objects
     FOR INSERT
