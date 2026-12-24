@@ -154,6 +154,48 @@ async def verify_razorpay_payment(
     total_credits = int(pkg.get("credits") or 0) + int(pkg.get("bonus_credits") or 0)
     amount_inr = float(pkg.get("price_inr") or 0)
 
+    # Atomically claim razorpay_payment_id on payment_transactions BEFORE crediting wallet
+    # (prevents double-crediting under concurrent verify calls via UNIQUE razorpay_payment_id)
+    try:
+        tx_res = (
+            supabase.table("payment_transactions")
+            .update(
+                {
+                    "razorpay_payment_id": req.razorpay_payment_id,
+                    "razorpay_signature": req.razorpay_signature,
+                    "status": "paid",
+                }
+            )
+            .eq("razorpay_order_id", req.razorpay_order_id)
+            .eq("user_id", user_id)
+            .neq("status", "paid")
+            .execute()
+        )
+        if not tx_res.data:
+            supabase.table("payment_transactions").insert(
+                {
+                    "user_id": user_id,
+                    "package_id": req.package_id,
+                    "razorpay_order_id": req.razorpay_order_id,
+                    "razorpay_payment_id": req.razorpay_payment_id,
+                    "razorpay_signature": req.razorpay_signature,
+                    "amount_inr": amount_inr,
+                    "credits_credited": total_credits,
+                    "currency": "INR",
+                    "status": "paid",
+                    "payment_method": "razorpay",
+                }
+            ).execute()
+    except Exception as claim_err:
+        err_str = str(claim_err).lower()
+        if "duplicate" in err_str or "unique" in err_str or "23505" in err_str:
+            return {
+                "status": "paid",
+                "already_credited": True,
+                "credits_credited": total_credits,
+            }
+        raise HTTPException(status_code=409, detail="Payment already processed.")
+
     # Credit purchased_balance in wallets
     w_res = (
         supabase.table("wallets")
@@ -197,39 +239,6 @@ async def verify_razorpay_payment(
         ).execute()
     except Exception as e:
         logger.warning(f"[Payments] Ledger insert notice: {e}")
-
-    # Mark transaction paid
-    try:
-        tx_res = (
-            supabase.table("payment_transactions")
-            .update(
-                {
-                    "razorpay_payment_id": req.razorpay_payment_id,
-                    "razorpay_signature": req.razorpay_signature,
-                    "status": "paid",
-                }
-            )
-            .eq("razorpay_order_id", req.razorpay_order_id)
-            .eq("user_id", user_id)
-            .execute()
-        )
-        if not tx_res.data:
-            supabase.table("payment_transactions").insert(
-                {
-                    "user_id": user_id,
-                    "package_id": req.package_id,
-                    "razorpay_order_id": req.razorpay_order_id,
-                    "razorpay_payment_id": req.razorpay_payment_id,
-                    "razorpay_signature": req.razorpay_signature,
-                    "amount_inr": amount_inr,
-                    "credits_credited": total_credits,
-                    "currency": "INR",
-                    "status": "paid",
-                    "payment_method": "razorpay",
-                }
-            ).execute()
-    except Exception as e:
-        logger.warning(f"[Payments] Transaction update notice: {e}")
 
     return {
         "status": "paid",
