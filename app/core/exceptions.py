@@ -26,3 +26,11 @@ class ModerationException(AppException):
 class ResourceNotFoundException(AppException):
     def __init__(self, resource: str, identifier: str):
         super().__init__(message=f"{resource} '{identifier}' not found.", status_code=404, details={"resource": resource, "id": identifier})
+
+class InsufficientCreditsException(AppException):
+    def __init__(self, message: str = "Insufficient credits to perform this operation.", required: float = 0.0, available: float = 0.0):
+        super().__init__(
+            message=message,
+            status_code=402,
+            details={"required": required, "available": available},
+        )
