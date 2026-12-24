@@ -10,7 +10,7 @@ import httpx
 
 from app.core.auth import get_current_user
 from app.core.config import settings
-from app.core.supabase_client import get_supabase_client
+from app.core.supabase_client import get_supabase_admin
 
 logger = logging.getLogger(__name__)
 router = APIRouter(tags=["Payments"])
@@ -30,7 +30,7 @@ class VerifyPaymentRequest(BaseModel):
 
 
 def _require_real_user(current_user: dict) -> str:
-    uid = str(current_user.get("id") or "")
+    uid = str(current_user.get("user_id") or current_user.get("id") or "")
     if not uid or uid == _DEV_USER_ID:
         raise HTTPException(status_code=401, detail="Please sign in to purchase credits.")
     return uid
@@ -225,7 +225,7 @@ async def create_razorpay_order(
     if not settings.RAZORPAY_KEY_ID or not settings.RAZORPAY_KEY_SECRET:
         raise HTTPException(status_code=503, detail="Razorpay gateway is not configured on the server.")
 
-    supabase = get_supabase_client()
+    supabase = get_supabase_admin()
     pkg = _fetch_package(supabase, req.package_id)
     amount_inr = float(pkg.get("price_inr") or 0)
     amount_paise = int(round(amount_inr * 100))
@@ -301,7 +301,7 @@ async def verify_razorpay_payment(
     if not hmac.compare_digest(expected_sig, req.razorpay_signature):
         raise HTTPException(status_code=400, detail="Payment signature verification failed.")
 
-    supabase = get_supabase_client()
+    supabase = get_supabase_admin()
 
     # Validate order ownership & authoritative package_id from payment_transactions (prevents package swap)
     order_tx = (
@@ -350,7 +350,7 @@ async def razorpay_webhook(request: Request):
     payment_id = str(payment_entity.get("id") or "")
     order_id = str(payment_entity.get("order_id") or "")
 
-    supabase = get_supabase_client()
+    supabase = get_supabase_admin()
 
     if event == "payment.failed" and order_id:
         err_desc = str(payment_entity.get("error_description") or "Payment failed")
@@ -360,47 +360,30 @@ async def razorpay_webhook(request: Request):
         return {"status": "recorded_failure"}
 
     if event in ("refund.processed", "payment.refunded") and payment_id:
-        refund_tx = (
+        # Atomically claim refund status before revoking credits to prevent double-revocation
+        claimed_refund = (
             supabase.table("payment_transactions")
-            .select("user_id,credits_credited,status")
+            .update({"status": "refunded"})
             .eq("razorpay_payment_id", payment_id)
-            .limit(1)
+            .eq("status", "paid")
             .execute()
         )
-        if refund_tx.data and refund_tx.data[0].get("status") == "paid":
-            uid = str(refund_tx.data[0]["user_id"])
-            credits_to_revoke = int(refund_tx.data[0].get("credits_credited") or 0)
-            w_res = (
-                supabase.table("wallets")
-                .select("purchased_balance,earned_royalty_balance,welcome_credits_balance,free_daily_balance")
-                .eq("user_id", uid)
-                .limit(1)
-                .execute()
-            )
-            if w_res.data:
-                row = w_res.data[0]
-                cur_purchased = float(row.get("purchased_balance") or 0)
-                new_purchased = max(0.0, cur_purchased - credits_to_revoke)
-                welcome_val = row.get("welcome_credits_balance") if row.get("welcome_credits_balance") is not None else row.get("free_daily_balance")
-                new_total = (
-                    new_purchased
-                    + float(row.get("earned_royalty_balance") or 0)
-                    + float(welcome_val or 0)
-                )
-                supabase.table("wallets").update({"purchased_balance": new_purchased}).eq("user_id", uid).execute()
-                supabase.table("wallet_ledger").insert(
-                    {
-                        "user_id": uid,
-                        "amount": -float(credits_to_revoke),
-                        "balance_after": new_total,
-                        "event_type": "refund",
-                        "description": f"Razorpay Refund (-{credits_to_revoke} Credits)",
-                        "reference_id": f"refund_{payment_id}",
-                    }
-                ).execute()
-            supabase.table("payment_transactions").update({"status": "refunded"}).eq(
-                "razorpay_payment_id", payment_id
-            ).execute()
+        if claimed_refund.data:
+            uid = str(claimed_refund.data[0]["user_id"])
+            credits_to_revoke = int(claimed_refund.data[0].get("credits_credited") or 0)
+            if credits_to_revoke > 0:
+                try:
+                    supabase.rpc(
+                        "deduct_user_credits",
+                        {
+                            "p_user_id": uid,
+                            "p_amount": float(credits_to_revoke),
+                            "p_task_id": f"refund_{payment_id}",
+                            "p_reason": "razorpay_refund",
+                        },
+                    ).execute()
+                except Exception as ref_err:
+                    logger.error(f"[Payments] Atomic refund debit error for {payment_id}: {ref_err}")
         return {"status": "refund_processed"}
 
     if event not in ("payment.captured", "order.paid"):

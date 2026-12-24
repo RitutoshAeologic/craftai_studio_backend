@@ -225,6 +225,8 @@ async def get_remix_session(
         res = admin.table("remix_sessions").select("*").eq("id", session_id).maybe_single().execute()
         if res.data:
             data = res.data
+            if data.get("user_id") not in (None, user_id):
+                raise HTTPException(status_code=403, detail="Not authorized to access this session")
             now_iso = datetime.now(timezone.utc).isoformat()
             sess = {
                 "id": data["id"],
@@ -281,6 +283,9 @@ async def send_remix_chat_message(
             res = admin.table("remix_sessions").select("*").eq("id", session_id).maybe_single().execute()
             if res.data:
                 d = res.data
+                uid = current_user.get("user_id")
+                if d.get("user_id") not in (None, uid):
+                    raise HTTPException(status_code=403, detail="Not authorized to access this session")
                 raw_msgs = d.get("messages") or []
                 session = {
                     "id": d["id"],
@@ -391,13 +396,16 @@ async def send_remix_chat_message(
     # Async persist update to Supabase
     try:
         admin = get_supabase_admin()
-        admin.table("remix_sessions").update({
+        q = admin.table("remix_sessions").update({
             "current_prompt": compiled_prompt,
             "turn_count": session["turn_count"],
             "style_weight": session["style_weight"],
             "updated_at": assistant_now,
             "messages": [m.model_dump() if hasattr(m, 'model_dump') else m for m in session["messages"]]
-        }).eq("id", session_id).execute()
+        }).eq("id", session_id)
+        if user_id and user_id != "00000000-0000-0000-0000-000000000000":
+            q = q.eq("user_id", user_id)
+        q.execute()
     except Exception as e:
         logger.debug(f"[Remix] Supabase session update notice: {e}")
 

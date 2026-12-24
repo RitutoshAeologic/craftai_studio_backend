@@ -289,7 +289,12 @@ class GenerationService:
                 )
                 if existing_res.data:
                     row = existing_res.data[0]
-                    existing_url = row.get("output_url") or row.get("image_url") or row.get("preview_url")
+                    existing_url = (
+                        row.get("output_url")
+                        or row.get("image_url")
+                        or row.get("preview_image_url")
+                        or row.get("preview_url")
+                    )
                     if existing_url:
                         logger.info(f"[Idempotency] Returning existing job {row.get('job_id')} for key {req.idempotency_key}")
                         return GenerationDispatchResponse(
@@ -304,6 +309,7 @@ class GenerationService:
                 logger.debug(f"[Idempotency] Lookup skipped (pending migration 010): {idem_err}")
 
         # 2. Reserve credits atomically & enforce insufficient-balance rejection
+        reserved_credits = False
         if user_id:
             if hasattr(self.wallet_service, "reserve_credits"):
                 wallet_res = await self.wallet_service.reserve_credits(
@@ -321,6 +327,49 @@ class GenerationService:
                 )
             if not wallet_res.get("success", True):
                 raise HTTPException(status_code=402, detail=wallet_res.get("error", "Insufficient credits"))
+            reserved_credits = True
+
+        try:
+            return await self._execute_reserved_generation(
+                req=req,
+                user_id=user_id,
+                task_id=task_id,
+                cost=cost,
+                ref_url=ref_url,
+                has_face_lock=has_face_lock,
+                is_edit_request=is_edit_request,
+                active_provider_key=active_provider_key,
+                active_model_key=active_model_key,
+                resolved_task=resolved_task,
+                t_start=t_start,
+            )
+        except Exception:
+            if reserved_credits and user_id and user_id != "00000000-0000-0000-0000-000000000000":
+                if hasattr(self.wallet_service, "settle_or_refund"):
+                    await self.wallet_service.settle_or_refund(
+                        user_id=user_id,
+                        task_id=task_id,
+                        reserved_amount=cost,
+                        actual_cost=0.0,
+                        status="failed",
+                    )
+            raise
+
+    async def _execute_reserved_generation(
+        self,
+        *,
+        req: GenerationDispatchRequest,
+        user_id: Optional[str],
+        task_id: str,
+        cost: float,
+        ref_url: Optional[str],
+        has_face_lock: bool,
+        is_edit_request: bool,
+        active_provider_key: str,
+        active_model_key: str,
+        resolved_task: str,
+        t_start: float,
+    ) -> GenerationDispatchResponse:
 
         raw_dispatch_prompt = req.prompt
         # Skip LLM enhancement if user already supplied a detailed prompt (> 15 words) or curated template

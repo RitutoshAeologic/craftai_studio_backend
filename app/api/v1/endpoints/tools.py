@@ -35,6 +35,14 @@ from app.core.logging import logger
 
 router = APIRouter(tags=["Zero-Token Tools"])
 
+def _bind_user(req, current_user: dict):
+    """Server-authoritatively bind req.user_id from verified JWT, ignoring client-supplied user_id."""
+    uid = str(current_user.get("user_id") or current_user.get("id") or "")
+    if hasattr(req, "user_id"):
+        req.user_id = uid
+    return req
+
+
 @router.post("/tools/edit-preset", response_model=ToolPresetResponse)
 async def tool_edit_preset(
     req: ToolPresetRequest,
@@ -42,7 +50,7 @@ async def tool_edit_preset(
     service: ToolService = Depends(get_tool_service)
 ):
     """1-Click zero-token preset tool execution with strict subject lock."""
-    return await service.execute_preset_tool(req)
+    return await service.execute_preset_tool(_bind_user(req, current_user))
 
 @router.post("/tools/remove-background", response_model=RemoveBackgroundResponse)
 async def tool_remove_background(
@@ -51,7 +59,7 @@ async def tool_remove_background(
     service: ToolService = Depends(get_tool_service)
 ):
     """Zero-Token local CPU background removal (transparent PNG output, zero API cost)."""
-    return await service.remove_background(req)
+    return await service.remove_background(_bind_user(req, current_user))
 
 @router.post("/tools/upscale", response_model=UpscaleResponse)
 async def tool_upscale(
@@ -63,7 +71,7 @@ async def tool_upscale(
     Sub-second Super-Resolution Detail Upscaler (2X HD / 4X Ultra 4K).
     Zero-Token, sub-second execution, preserving micro-textures & aspect ratio.
     """
-    return await service.upscale_image(req)
+    return await service.upscale_image(_bind_user(req, current_user))
 
 @router.post("/tools/ai-background", response_model=AiBackgroundResponse)
 async def tool_ai_background(
@@ -72,7 +80,7 @@ async def tool_ai_background(
     service: ToolService = Depends(get_tool_service)
 ):
     """Pure white e-commerce cutout or smart studio background synthesis."""
-    return await service.execute_ai_background(req)
+    return await service.execute_ai_background(_bind_user(req, current_user))
 
 
 @router.get("/tools/ai-background/templates")
@@ -152,7 +160,7 @@ async def tool_ai_expand(
     service: ToolService = Depends(get_tool_service)
 ):
     """Generative canvas outpainting and aspect ratio extension."""
-    return await service.execute_ai_expand(req)
+    return await service.execute_ai_expand(_bind_user(req, current_user))
 
 @router.post("/tools/product-detail", response_model=ProductDetailResponse)
 async def tool_product_detail(
@@ -161,7 +169,7 @@ async def tool_product_detail(
     service: ToolService = Depends(get_tool_service)
 ):
     """E-commerce product isolation on luxury studio pedestal."""
-    return await service.execute_product_detail(req)
+    return await service.execute_product_detail(_bind_user(req, current_user))
 
 @router.post("/tools/product-pack", response_model=ProductPackResponse)
 async def tool_product_pack(
@@ -173,7 +181,7 @@ async def tool_product_pack(
     E-Commerce 4-Pack Auto-Listing Generator (Shopify Magic / Photoroom Pro parity).
     1-Tap converts 1 product photo into 4 commercial marketplace listing formats.
     """
-    return await service.execute_product_pack(req)
+    return await service.execute_product_pack(_bind_user(req, current_user))
 
 @router.post("/tools/marketing-poster", response_model=MarketingPosterResponse)
 async def tool_marketing_poster(
@@ -182,7 +190,7 @@ async def tool_marketing_poster(
     service: ToolService = Depends(get_tool_service)
 ):
     """Commercial marketing promotional poster layout engine."""
-    return await service.generate_marketing_poster(req)
+    return await service.generate_marketing_poster(_bind_user(req, current_user))
 
 
 @router.post("/tools/remove-object", response_model=RemoveObjectResponse)
@@ -195,7 +203,7 @@ async def tool_remove_object(
     Magic Object Eraser (LaMa Neural Inpainting).
     Erase unwanted people, wires, text, or objects seamlessly in sub-second.
     """
-    return await service.remove_object(req)
+    return await service.remove_object(_bind_user(req, current_user))
 
 @router.post("/tools/magic-grab", response_model=MagicGrabResponse)
 async def tool_magic_grab(
@@ -207,7 +215,7 @@ async def tool_magic_grab(
     Canva Magic Grab & Pixel Magic Editor Parity:
     Lifts selected object into a moveable cutout and infills background with LaMa.
     """
-    return await service.execute_magic_grab(req)
+    return await service.execute_magic_grab(_bind_user(req, current_user))
 
 @router.post("/tools/colorize", response_model=ColorizeResponse)
 async def tool_colorize(
@@ -219,7 +227,7 @@ async def tool_colorize(
     DDColor High-Fidelity Colorizer.
     Restores natural vibrant color to vintage or B&W photos, preserving 100% native resolution.
     """
-    return await service.colorize_image(req)
+    return await service.colorize_image(_bind_user(req, current_user))
 
 @router.get("/tools/history")
 async def tool_history(

@@ -35,13 +35,13 @@ async def delete_account(
         try:
             jobs_res = (
                 admin.table("jobs")
-                .select("preview_url, master_url")
+                .select("preview_url, preview_image_url, master_image_url")
                 .eq("user_id", user_id)
                 .execute()
             )
             storage_paths = []
             for row in (jobs_res.data or []):
-                for key in ("preview_url", "master_url"):
+                for key in ("preview_url", "preview_image_url", "master_image_url"):
                     u = str(row.get(key) or "")
                     if "user_generations/" in u:
                         path = u.split("user_generations/")[-1].split("?")[0]

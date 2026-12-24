@@ -102,7 +102,7 @@ async def unlock_library_download(
     """
     Idempotently unlocks 4K lossless download for a user's generation (2 Cr).
     """
-    user_id = str(current_user.get("id") or "")
+    user_id = str(current_user.get("user_id") or current_user.get("id") or "")
     if not user_id or user_id == "00000000-0000-0000-0000-000000000000":
         raise HTTPException(status_code=401, detail="Please sign in to unlock 4K downloads.")
 
@@ -140,7 +140,28 @@ async def unlock_library_download(
             detail=deduct_res.get("error") or "Insufficient credits to unlock 4K download.",
         )
 
-    admin.table("jobs").update({"is_download_unlocked": True}).eq("id", job_row["id"]).execute()
+    unlock_res = (
+        admin.table("jobs")
+        .update({"is_download_unlocked": True})
+        .eq("id", job_row["id"])
+        .eq("is_download_unlocked", False)
+        .execute()
+    )
+    if not unlock_res.data:
+        # Concurrent request already unlocked this creation; refund duplicate debit
+        await wallet_svc.refund_credits(
+            user_id=user_id,
+            amount=2.0,
+            task_id=f"unlock_dup_{job_row['id']}",
+            reason="duplicate_4k_unlock_refund",
+        )
+        bal = await wallet_svc.get_balance(user_id)
+        return {
+            "success": True,
+            "was_already_unlocked": True,
+            "credits_left": float(bal.get("total_balance") or 0),
+        }
+
     return {
         "success": True,
         "was_already_unlocked": False,

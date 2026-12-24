@@ -89,6 +89,7 @@ async def dispatch_generation(
 @router.get("/generation/status/{task_id}", response_model=GenerationStatusResponse)
 async def get_generation_status(
     task_id: str,
+    current_user: dict = Depends(get_current_user),
     service: GenerationService = Depends(get_generation_service)
 ):
     """HTTP polling fallback for generation status recovery on mobile disconnects."""
