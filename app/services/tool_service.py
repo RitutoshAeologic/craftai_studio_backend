@@ -26,6 +26,7 @@ from app.infrastructure.tools import (
 )
 from app.services.lighting_harmonizer import LightingHarmonizer
 from app.services.palette_extractor import PaletteExtractor
+from app.services.wallet_service import IWalletService, SupabaseWalletService
 
 from app.schemas.tools import (
     ToolPresetRequest,
@@ -53,7 +54,7 @@ from app.schemas.tools import (
 from app.services.lama_inpaint_service import LamaInpaintService
 from app.services.ddcolor_service import DDColorService
 from app.core.supabase_client import get_supabase_admin
-from app.core.exceptions import AppException, ValidationException
+from app.core.exceptions import AppException, ValidationException, InsufficientCreditsException
 from app.core.logging import logger
 
 FALLBACK_TOOL_IMAGE = "https://images.unsplash.com/photo-1544005313-94ddf0286df2?auto=format&fit=crop&w=1024&q=80"
@@ -92,6 +93,7 @@ class ToolService:
         upscaler_engine: Optional[IUpscalerEngine] = None,
         storage_provider: Optional[IStorageProvider] = None,
         vision_client: Optional[IVisionClient] = None,
+        wallet_service: Optional[IWalletService] = None,
         **kwargs
     ):
         self.diffusion_gateway = diffusion_gateway
@@ -104,7 +106,30 @@ class ToolService:
         self.upscaler_engine = upscaler_engine or ToolEngineFactory.get_upscaler_engine()
         self.storage_provider = storage_provider or StorageFactory.get_storage_provider()
         self.vision_client = vision_client or VisionClientFactory.get_vision_client()
+        self.wallet_service = wallet_service or SupabaseWalletService()
         self._rembg_session = None
+
+    async def _ensure_and_deduct_tool_credits(
+        self,
+        user_id: Optional[str],
+        cost: float,
+        task_id: str,
+        reason: str,
+    ) -> int:
+        """Atomically deducts tool credits via WalletService; skips when cost <= 0."""
+        if cost <= 0 or not user_id:
+            return 0
+        res = await self.wallet_service.deduct_credits(
+            user_id=user_id,
+            amount=cost,
+            task_id=task_id,
+            reason=reason,
+        )
+        if not res.get("success"):
+            raise InsufficientCreditsException(
+                res.get("error") or f"Insufficient credits. Required: {int(cost)} Cr."
+            )
+        return int(cost)
 
     def _get_rembg_session(self):
         if self._rembg_session is None:
@@ -493,6 +518,9 @@ class ToolService:
                     "tier": "Zero-Token Super-Resolution Tool"
                 })
 
+            charged = await self._ensure_and_deduct_tool_credits(
+                req.user_id, 2.0, task_id, "tool_upscale"
+            )
             engine_label = f"Optical {effective_mode.capitalize()} Super-Resolution (CPU)"
             return UpscaleResponse(
                 task_id=task_id,
@@ -504,9 +532,9 @@ class ToolService:
                 output_url=output_url,
                 image_url=output_url,
                 url=output_url,
-                tokens_consumed=0,
-                credits_deducted=0,
-                is_free=True,
+                tokens_consumed=charged,
+                credits_deducted=charged,
+                is_free=charged == 0,
                 engine=engine_label
             )
         except AppException:
@@ -883,6 +911,10 @@ class ToolService:
                         if not output_url:
                             b64_str = base64.b64encode(edited_bytes).decode("utf-8")
                             output_url = f"data:image/png;base64,{b64_str}"
+                        bg_cost = 0.0 if (req.mode or "pure_white") == "pure_white" else 10.0
+                        charged = await self._ensure_and_deduct_tool_credits(
+                            req.user_id, bg_cost, task_id, "tool_ai_background"
+                        )
                         return AiBackgroundResponse(
                             task_id=task_id,
                             status="completed",
@@ -890,9 +922,9 @@ class ToolService:
                             image_url=output_url,
                             url=output_url,
                             mode=req.mode or "custom_scene",
-                            tokens_consumed=0,
-                            credits_deducted=0,
-                            is_free=False,
+                            tokens_consumed=charged,
+                            credits_deducted=charged,
+                            is_free=charged == 0,
                         )
                 raise
 
@@ -943,6 +975,10 @@ class ToolService:
                         if not output_url:
                             b64_str = base64.b64encode(edited_bytes).decode("utf-8")
                             output_url = f"data:image/png;base64,{b64_str}"
+                        bg_cost = 0.0 if (req.mode or "pure_white") == "pure_white" else 10.0
+                        charged = await self._ensure_and_deduct_tool_credits(
+                            req.user_id, bg_cost, task_id, "tool_ai_background"
+                        )
                         return AiBackgroundResponse(
                             task_id=task_id,
                             status="completed",
@@ -950,9 +986,9 @@ class ToolService:
                             image_url=output_url,
                             url=output_url,
                             mode=req.mode or "custom_scene",
-                            tokens_consumed=0,
-                            credits_deducted=0,
-                            is_free=False,
+                            tokens_consumed=charged,
+                            credits_deducted=charged,
+                            is_free=charged == 0,
                         )
                 raise
 
@@ -977,6 +1013,10 @@ class ToolService:
                 b64_str = base64.b64encode(output_bytes).decode("utf-8")
                 output_url = f"data:image/png;base64,{b64_str}"
 
+            bg_cost = 0.0 if (req.mode or "pure_white") == "pure_white" else 10.0
+            charged = await self._ensure_and_deduct_tool_credits(
+                req.user_id, bg_cost, task_id, "tool_ai_background"
+            )
             return AiBackgroundResponse(
                 task_id=task_id,
                 status="completed",
@@ -984,9 +1024,9 @@ class ToolService:
                 image_url=output_url,
                 url=output_url,
                 mode=req.mode or "pure_white",
-                tokens_consumed=0,
-                credits_deducted=0,
-                is_free=True
+                tokens_consumed=charged,
+                credits_deducted=charged,
+                is_free=charged == 0
             )
         except AppException:
             raise
@@ -1915,6 +1955,10 @@ class ToolService:
                 b64_str = base64.b64encode(output_bytes).decode("utf-8")
                 output_url = f"data:{mime};base64,{b64_str}"
 
+            poster_cost = 14.0 if (req.quality or "1k").lower() == "2k" else 10.0
+            charged = await self._ensure_and_deduct_tool_credits(
+                req.user_id, poster_cost, task_id, "tool_marketing_poster"
+            )
             return MarketingPosterResponse(
                 task_id=task_id,
                 status="completed",
@@ -1922,9 +1966,9 @@ class ToolService:
                 image_url=output_url,
                 url=output_url,
                 topic=req.headline or req.topic or "Promotion",
-                tokens_consumed=0,
-                credits_deducted=0,
-                is_free=True
+                tokens_consumed=charged,
+                credits_deducted=charged,
+                is_free=charged == 0
             )
         except AppException:
             raise

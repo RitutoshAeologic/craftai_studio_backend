@@ -119,7 +119,8 @@ def get_tool_service(
     bg_remover_engine: IBackgroundRemoverEngine = Depends(get_bg_remover_engine),
     upscaler_engine: IUpscalerEngine = Depends(get_upscaler_engine),
     storage_provider: IStorageProvider = Depends(get_storage_provider),
-    vision_client: IVisionClient = Depends(get_vision_client)
+    vision_client: IVisionClient = Depends(get_vision_client),
+    wallet_service: IWalletService = Depends(get_wallet_service),
 ) -> ToolService:
     gateway = diffusion_gateway if isinstance(diffusion_gateway, IDiffusionGateway) else get_diffusion_gateway()
     store = task_store if isinstance(task_store, ITaskStore) else get_task_store()
@@ -130,6 +131,7 @@ def get_tool_service(
     bg_rem = bg_remover_engine if isinstance(bg_remover_engine, IBackgroundRemoverEngine) else get_bg_remover_engine()
     upscale = upscaler_engine if isinstance(upscaler_engine, IUpscalerEngine) else get_upscaler_engine()
     vision = vision_client if isinstance(vision_client, IVisionClient) else get_vision_client()
+    wallet = wallet_service if isinstance(wallet_service, IWalletService) else get_wallet_service()
     return ToolService(
         diffusion_gateway=gateway,
         task_store=store,
@@ -140,7 +142,8 @@ def get_tool_service(
         bg_remover_engine=bg_rem,
         upscaler_engine=upscale,
         storage_provider=storage_provider if isinstance(storage_provider, IStorageProvider) else get_storage_provider(),
-        vision_client=vision
+        vision_client=vision,
+        wallet_service=wallet,
     )
 
 from app.infrastructure.clients.local_diffusion_client import LocalDiffusionClient

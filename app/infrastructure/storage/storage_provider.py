@@ -90,25 +90,33 @@ class SupabaseStorageProvider(IStorageProvider):
         ext: str = "png",
         content_type: str = "image/png"
     ) -> Optional[str]:
-        try:
-            admin = get_supabase_admin()
-            # If folder starts with bucket name, use it; default to user_generations
-            bucket = "user_generations"
-            subpath = f"{folder}/{file_prefix}_{uuid.uuid4().hex}.{ext}" if folder != "user_generations" else f"generations/{file_prefix}_{uuid.uuid4().hex}.{ext}"
+        bucket = "user_generations"
+        subpath = (
+            f"{folder}/{file_prefix}_{uuid.uuid4().hex}.{ext}"
+            if folder != "user_generations"
+            else f"generations/{file_prefix}_{uuid.uuid4().hex}.{ext}"
+        )
+        last_err: Optional[Exception] = None
+        for attempt in range(2):
+            try:
+                admin = get_supabase_admin()
+                await asyncio.wait_for(
+                    asyncio.to_thread(
+                        admin.storage.from_(bucket).upload,
+                        subpath,
+                        data,
+                        {"content-type": content_type, "cache-control": "31536000"}
+                    ),
+                    timeout=25.0
+                )
+                return admin.storage.from_(bucket).get_public_url(subpath)
+            except Exception as e:
+                last_err = e
+                if attempt == 0:
+                    await asyncio.sleep(0.5)
 
-            await asyncio.wait_for(
-                asyncio.to_thread(
-                    admin.storage.from_(bucket).upload,
-                    subpath,
-                    data,
-                    {"content-type": content_type, "cache-control": "31536000"}
-                ),
-                timeout=10.0
-            )
-            return admin.storage.from_(bucket).get_public_url(subpath)
-        except Exception as e:
-            logger.warning(f"[Supabase Storage] Upload failed or timed out: {e}. Cascading to local media fallback...")
-            return await self.fallback.upload(data, folder, file_prefix, ext, content_type)
+        logger.warning(f"[Supabase Storage] Upload failed after retry: {last_err}. Cascading to local media fallback...")
+        return await self.fallback.upload(data, folder, file_prefix, ext, content_type)
 
     async def delete(self, path_or_url: str) -> bool:
         try:

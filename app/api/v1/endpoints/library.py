@@ -4,6 +4,7 @@ from fastapi import APIRouter, Depends, Query, HTTPException
 from app.core.supabase_client import get_supabase_admin
 from app.core.auth import get_current_user
 from app.core.logging import logger
+from app.services.wallet_service import SupabaseWalletService
 
 router = APIRouter(tags=["Library Management"])
 
@@ -91,3 +92,57 @@ async def delete_library_job(
             "message": f"Job {job_id} marked for deletion",
             "notice": str(e)
         }
+
+
+@router.post("/library/{job_id}/unlock-download")
+async def unlock_library_download(
+    job_id: str,
+    current_user: dict = Depends(get_current_user),
+):
+    """
+    Idempotently unlocks 4K lossless download for a user's generation (2 Cr).
+    """
+    user_id = str(current_user.get("id") or "")
+    if not user_id or user_id == "00000000-0000-0000-0000-000000000000":
+        raise HTTPException(status_code=401, detail="Please sign in to unlock 4K downloads.")
+
+    admin = get_supabase_admin()
+    wallet_svc = SupabaseWalletService()
+    is_uuid = bool(re.match(r"^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$", str(job_id)))
+
+    query = admin.table("jobs").select("id,job_id,is_download_unlocked").eq("user_id", user_id)
+    if is_uuid:
+        query = query.or_(f"id.eq.{job_id},job_id.eq.{job_id}")
+    else:
+        query = query.eq("job_id", job_id)
+    job_res = query.limit(1).execute()
+    if not job_res.data:
+        raise HTTPException(status_code=404, detail="Creation not found.")
+
+    job_row = job_res.data[0]
+    if job_row.get("is_download_unlocked"):
+        bal = await wallet_svc.get_balance(user_id)
+        return {
+            "success": True,
+            "was_already_unlocked": True,
+            "credits_left": float(bal.get("total_balance") or 0),
+        }
+
+    deduct_res = await wallet_svc.deduct_credits(
+        user_id=user_id,
+        amount=2.0,
+        task_id=str(job_row.get("job_id") or job_id),
+        reason="download_4k_master",
+    )
+    if not deduct_res.get("success"):
+        raise HTTPException(
+            status_code=402,
+            detail=deduct_res.get("error") or "Insufficient credits to unlock 4K download.",
+        )
+
+    admin.table("jobs").update({"is_download_unlocked": True}).eq("id", job_row["id"]).execute()
+    return {
+        "success": True,
+        "was_already_unlocked": False,
+        "credits_left": float(deduct_res.get("remaining_balance") or 0),
+    }

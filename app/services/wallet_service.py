@@ -71,9 +71,9 @@ class SupabaseWalletService(IWalletService):
             logger.warning(f"[Wallet] RPC deduction notice ({e}). Falling back to direct wallet table decrement.")
             try:
                 admin = get_supabase_admin()
-                w_res = admin.table("wallets").select("free_daily_balance, purchased_balance, earned_royalty_balance").eq("user_id", user_id).single().execute()
+                w_res = admin.table("wallets").select("welcome_credits_balance, free_daily_balance, purchased_balance, earned_royalty_balance").eq("user_id", user_id).single().execute()
                 if w_res.data:
-                    free_bal = float(w_res.data.get("free_daily_balance") or 0.0)
+                    free_bal = float(w_res.data.get("welcome_credits_balance") if w_res.data.get("welcome_credits_balance") is not None else (w_res.data.get("free_daily_balance") or 0.0))
                     purch_bal = float(w_res.data.get("purchased_balance") or 0.0)
                     royalty_bal = float(w_res.data.get("earned_royalty_balance") or 0.0)
                     total = free_bal + purch_bal + royalty_bal
@@ -87,6 +87,7 @@ class SupabaseWalletService(IWalletService):
                     new_royalty = max(0.0, royalty_bal - rem2)
 
                     admin.table("wallets").update({
+                        "welcome_credits_balance": new_free,
                         "free_daily_balance": new_free,
                         "purchased_balance": new_purch,
                         "earned_royalty_balance": new_royalty,
@@ -132,13 +133,13 @@ class SupabaseWalletService(IWalletService):
             admin = get_supabase_admin()
             res = (
                 admin.table("wallets")
-                .select("free_daily_balance, purchased_balance, earned_royalty_balance")
+                .select("welcome_credits_balance, free_daily_balance, purchased_balance, earned_royalty_balance")
                 .eq("user_id", user_id)
                 .single()
                 .execute()
             )
             if res.data:
-                free = float(res.data.get("free_daily_balance") or 0.0)
+                free = float(res.data.get("welcome_credits_balance") if res.data.get("welcome_credits_balance") is not None else (res.data.get("free_daily_balance") or 0.0))
                 purch = float(res.data.get("purchased_balance") or 0.0)
                 royalty = float(res.data.get("earned_royalty_balance") or 0.0)
                 return {
