@@ -1,8 +1,9 @@
 import hashlib
 import hmac
+import json
 import logging
 from typing import Optional
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, HTTPException, Request
 from pydantic import BaseModel
 import httpx
 
@@ -114,32 +115,19 @@ async def create_razorpay_order(
     }
 
 
-@router.post("/payments/verify")
-async def verify_razorpay_payment(
-    req: VerifyPaymentRequest,
-    current_user: dict = Depends(get_current_user),
-):
-    """Verifies Razorpay HMAC signature and atomically credits user wallet + ledger."""
-    user_id = _require_real_user(current_user)
-    if not settings.RAZORPAY_KEY_SECRET:
-        raise HTTPException(status_code=503, detail="Razorpay secret is not configured on the server.")
-
-    expected_sig = hmac.new(
-        settings.RAZORPAY_KEY_SECRET.encode("utf-8"),
-        f"{req.razorpay_order_id}|{req.razorpay_payment_id}".encode("utf-8"),
-        hashlib.sha256,
-    ).hexdigest()
-
-    if not hmac.compare_digest(expected_sig, req.razorpay_signature):
-        raise HTTPException(status_code=400, detail="Payment signature verification failed.")
-
-    supabase = get_supabase_client()
-
-    # Idempotency check: prevent duplicate credit grants for the same payment_id
+def _fulfill_paid_order(
+    supabase,
+    user_id: str,
+    package_id: str,
+    order_id: str,
+    payment_id: str,
+    signature: Optional[str] = None,
+) -> dict:
+    """Atomically claims payment_id and credits wallet + ledger once."""
     existing = (
         supabase.table("payment_transactions")
         .select("id,status,credits_credited")
-        .eq("razorpay_payment_id", req.razorpay_payment_id)
+        .eq("razorpay_payment_id", payment_id)
         .limit(1)
         .execute()
     )
@@ -150,23 +138,21 @@ async def verify_razorpay_payment(
             "credits_credited": int(existing.data[0].get("credits_credited") or 0),
         }
 
-    pkg = _fetch_package(supabase, req.package_id)
+    pkg = _fetch_package(supabase, package_id)
     total_credits = int(pkg.get("credits") or 0) + int(pkg.get("bonus_credits") or 0)
     amount_inr = float(pkg.get("price_inr") or 0)
 
-    # Atomically claim razorpay_payment_id on payment_transactions BEFORE crediting wallet
-    # (prevents double-crediting under concurrent verify calls via UNIQUE razorpay_payment_id)
     try:
         tx_res = (
             supabase.table("payment_transactions")
             .update(
                 {
-                    "razorpay_payment_id": req.razorpay_payment_id,
-                    "razorpay_signature": req.razorpay_signature,
+                    "razorpay_payment_id": payment_id,
+                    "razorpay_signature": signature,
                     "status": "paid",
                 }
             )
-            .eq("razorpay_order_id", req.razorpay_order_id)
+            .eq("razorpay_order_id", order_id)
             .eq("user_id", user_id)
             .neq("status", "paid")
             .execute()
@@ -175,10 +161,10 @@ async def verify_razorpay_payment(
             supabase.table("payment_transactions").insert(
                 {
                     "user_id": user_id,
-                    "package_id": req.package_id,
-                    "razorpay_order_id": req.razorpay_order_id,
-                    "razorpay_payment_id": req.razorpay_payment_id,
-                    "razorpay_signature": req.razorpay_signature,
+                    "package_id": package_id,
+                    "razorpay_order_id": order_id,
+                    "razorpay_payment_id": payment_id,
+                    "razorpay_signature": signature,
                     "amount_inr": amount_inr,
                     "credits_credited": total_credits,
                     "currency": "INR",
@@ -196,7 +182,6 @@ async def verify_razorpay_payment(
             }
         raise HTTPException(status_code=409, detail="Payment already processed.")
 
-    # Credit purchased_balance in wallets
     w_res = (
         supabase.table("wallets")
         .select("purchased_balance,earned_royalty_balance,free_daily_balance")
@@ -225,7 +210,6 @@ async def verify_razorpay_payment(
             }
         ).execute()
 
-    # Record ledger entry
     try:
         supabase.table("wallet_ledger").insert(
             {
@@ -234,7 +218,7 @@ async def verify_razorpay_payment(
                 "balance_after": new_total,
                 "event_type": "purchase",
                 "description": f"{pkg.get('name', 'Credit Pack')} (+{total_credits} Credits)",
-                "reference_id": req.razorpay_payment_id,
+                "reference_id": payment_id,
             }
         ).execute()
     except Exception as e:
@@ -246,3 +230,90 @@ async def verify_razorpay_payment(
         "credits_credited": total_credits,
         "new_balance": new_total,
     }
+
+
+@router.post("/payments/verify")
+async def verify_razorpay_payment(
+    req: VerifyPaymentRequest,
+    current_user: dict = Depends(get_current_user),
+):
+    """Verifies Razorpay HMAC signature and atomically credits user wallet + ledger."""
+    user_id = _require_real_user(current_user)
+    if not settings.RAZORPAY_KEY_SECRET:
+        raise HTTPException(status_code=503, detail="Razorpay secret is not configured on the server.")
+
+    expected_sig = hmac.new(
+        settings.RAZORPAY_KEY_SECRET.encode("utf-8"),
+        f"{req.razorpay_order_id}|{req.razorpay_payment_id}".encode("utf-8"),
+        hashlib.sha256,
+    ).hexdigest()
+
+    if not hmac.compare_digest(expected_sig, req.razorpay_signature):
+        raise HTTPException(status_code=400, detail="Payment signature verification failed.")
+
+    supabase = get_supabase_client()
+    return _fulfill_paid_order(
+        supabase=supabase,
+        user_id=user_id,
+        package_id=req.package_id,
+        order_id=req.razorpay_order_id,
+        payment_id=req.razorpay_payment_id,
+        signature=req.razorpay_signature,
+    )
+
+
+@router.post("/payments/webhook")
+async def razorpay_webhook(request: Request):
+    """Server-to-server Razorpay webhook for payment.captured / order.paid recovery."""
+    if not settings.RAZORPAY_WEBHOOK_SECRET:
+        raise HTTPException(status_code=503, detail="Razorpay webhook secret is not configured.")
+
+    raw_body = await request.body()
+    signature = request.headers.get("X-Razorpay-Signature", "")
+    expected_sig = hmac.new(
+        settings.RAZORPAY_WEBHOOK_SECRET.encode("utf-8"),
+        raw_body,
+        hashlib.sha256,
+    ).hexdigest()
+    if not signature or not hmac.compare_digest(expected_sig, signature):
+        raise HTTPException(status_code=400, detail="Invalid webhook signature.")
+
+    payload = json.loads(raw_body.decode("utf-8"))
+    event = str(payload.get("event") or "")
+    if event not in ("payment.captured", "order.paid"):
+        return {"status": "ignored", "event": event}
+
+    payment_entity = payload.get("payload", {}).get("payment", {}).get("entity", {})
+    payment_id = str(payment_entity.get("id") or "")
+    order_id = str(payment_entity.get("order_id") or "")
+    notes = payment_entity.get("notes") or {}
+    user_id = str(notes.get("user_id") or "")
+    package_id = str(notes.get("package_id") or "")
+
+    if not payment_id or not order_id:
+        return {"status": "ignored", "reason": "missing_ids"}
+
+    supabase = get_supabase_client()
+    if not user_id or not package_id:
+        tx_lookup = (
+            supabase.table("payment_transactions")
+            .select("user_id,package_id")
+            .eq("razorpay_order_id", order_id)
+            .limit(1)
+            .execute()
+        )
+        if tx_lookup.data:
+            user_id = user_id or str(tx_lookup.data[0].get("user_id") or "")
+            package_id = package_id or str(tx_lookup.data[0].get("package_id") or "")
+
+    if not user_id or not package_id:
+        return {"status": "ignored", "reason": "unmapped_order"}
+
+    return _fulfill_paid_order(
+        supabase=supabase,
+        user_id=user_id,
+        package_id=package_id,
+        order_id=order_id,
+        payment_id=payment_id,
+        signature=signature,
+    )
