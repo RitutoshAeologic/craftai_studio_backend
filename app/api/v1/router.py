@@ -11,6 +11,7 @@ from app.api.v1.endpoints.library import router as library_router
 from app.api.v1.endpoints.categories import router as categories_router
 from app.api.v1.endpoints.models import router as models_router
 from app.api.v1.endpoints.templates import router as templates_router
+from app.api.v1.endpoints.payments import router as payments_router
 
 api_v1_router = APIRouter()
 
@@ -28,6 +29,7 @@ prompt_engineering_router.include_router(library_router)
 prompt_engineering_router.include_router(categories_router)
 prompt_engineering_router.include_router(models_router)
 prompt_engineering_router.include_router(templates_router)
+prompt_engineering_router.include_router(payments_router)
 
 api_v1_router.include_router(prompt_engineering_router)
 
@@ -43,6 +45,7 @@ api_v1_router.include_router(library_router)
 api_v1_router.include_router(prompt_router)
 api_v1_router.include_router(categories_router)
 api_v1_router.include_router(models_router)
+api_v1_router.include_router(payments_router)
 api_v1_router.include_router(templates_router)
 
 
