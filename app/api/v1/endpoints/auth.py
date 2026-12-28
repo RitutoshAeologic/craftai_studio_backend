@@ -180,22 +180,29 @@ async def auth_callback():
     <h1 id="title">Email Verified!</h1>
     <p id="subtitle">Your account is confirmed. Tap below to open CraftAI Studio and sign in.</p>
     <a id="open-app" class="btn" href="craftaistudio://login-callback">Open CraftAI Studio App</a>
-    <a id="open-web" class="btn-secondary" href="https://craftaistudio.in/auth/login" style="display:none;">Continue on Web</a>
+    <a id="open-web" class="btn-secondary" href="https://130.210.0.250.sslip.io/auth/login" target="_top" style="display:none;">Continue on Web</a>
     <div id="hint" class="hint">If the app doesn’t open automatically, tap the button above.</div>
   </div>
   <script>
     (function () {
-      var suffix = (window.location.search || "") + (window.location.hash || "");
+      var search = window.location.search || "";
+      var hash = window.location.hash ? window.location.hash.replace(/^#/, "") : "";
+      var suffix = search + (window.location.hash || "");
+      var intentQuery = search;
+      if (hash) {
+        intentQuery += (intentQuery ? "&" : "?") + hash;
+      }
       var isAndroid = /Android/i.test(navigator.userAgent);
       var isMobile = /Android|iPhone|iPad|iPod/i.test(navigator.userAgent);
+      var webLoginUrl = "https://130.210.0.250.sslip.io/auth/login" + suffix;
       var customScheme = "craftaistudio://login-callback" + suffix;
-      var androidIntent = "intent://login-callback" + suffix + "#Intent;scheme=craftaistudio;package=com.aeologic.craftaistudio;end";
-      var deepLink = isAndroid ? androidIntent : customScheme;
+      var androidIntent = "intent://login-callback" + intentQuery + "#Intent;scheme=craftaistudio;package=com.aeologic.craftaistudio;S.browser_fallback_url=" + encodeURIComponent(webLoginUrl) + ";end";
 
       var btn = document.getElementById("open-app");
       var webBtn = document.getElementById("open-web");
       var hint = document.getElementById("hint");
-      btn.setAttribute("href", deepLink);
+      btn.setAttribute("href", customScheme);
+      webBtn.setAttribute("href", webLoginUrl);
 
       if (suffix.indexOf("type=recovery") !== -1) {
         document.getElementById("title").textContent = "Reset Password";
@@ -207,7 +214,16 @@ async def auth_callback():
         hint.textContent = "On desktop or if the mobile app is not installed, use Continue on Web.";
       }
 
-      btn.addEventListener("click", function () {
+      btn.addEventListener("click", function (e) {
+        if (isAndroid) {
+          e.preventDefault();
+          window.location.href = customScheme;
+          setTimeout(function () {
+            if (!document.hidden) {
+              window.location.href = androidIntent;
+            }
+          }, 350);
+        }
         setTimeout(function () {
           if (!document.hidden) {
             webBtn.style.display = "block";
@@ -218,7 +234,7 @@ async def auth_callback():
 
       if (isMobile) {
         setTimeout(function () {
-          window.location.href = deepLink;
+          window.location.href = customScheme;
         }, 300);
       }
     })();
