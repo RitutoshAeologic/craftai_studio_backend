@@ -180,7 +180,7 @@ async def auth_callback():
     <h1 id="title">Email Verified!</h1>
     <p id="subtitle">Your account is confirmed. Tap below to open CraftAI Studio and sign in.</p>
     <a id="open-app" class="btn" href="craftaistudio://login-callback">Open CraftAI Studio App</a>
-    <a id="open-web" class="btn-secondary" href="https://130.210.0.250.sslip.io/auth/login" target="_top" style="display:none;">Continue on Web</a>
+    <a id="open-web" class="btn-secondary" href="https://137.23.35.118.sslip.io/auth/login" target="_top" style="display:none;">Continue on Web</a>
     <div id="hint" class="hint">If the app doesn’t open automatically, tap the button above.</div>
   </div>
   <script>
@@ -194,7 +194,7 @@ async def auth_callback():
       }
       var isAndroid = /Android/i.test(navigator.userAgent);
       var isMobile = /Android|iPhone|iPad|iPod/i.test(navigator.userAgent);
-      var webLoginUrl = "https://130.210.0.250.sslip.io/auth/login" + suffix;
+      var webLoginUrl = "https://137.23.35.118.sslip.io/auth/login" + suffix;
       var customScheme = "craftaistudio://login-callback" + suffix;
       var androidIntent = "intent://login-callback" + intentQuery + "#Intent;scheme=craftaistudio;package=com.aeologic.craftaistudio;S.browser_fallback_url=" + encodeURIComponent(webLoginUrl) + ";end";
 
