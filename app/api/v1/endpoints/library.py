@@ -19,25 +19,40 @@ async def delete_library_job(
     Supports dual routes: /prompt-engineering/library/{job_id} and /library/{job_id}.
     """
     user_id = current_user.get("user_id")
-    target_url = image_url
+    if not user_id or user_id in ("undefined", "null", "guest"):
+        raise HTTPException(status_code=401, detail="Authentication required.")
+
+    target_url = None
     deleted_storage = False
 
     try:
         admin = get_supabase_admin()
         is_uuid = bool(re.match(r"^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$", str(job_id)))
 
-        # 1. Lookup job record to resolve image storage path (scoped to owner)
-        if not target_url:
-            query = admin.table("jobs").select("preview_url, preview_image_url, master_image_url")
-            if is_uuid:
-                query = query.or_(f"id.eq.{job_id},job_id.eq.{job_id}")
-            else:
-                query = query.eq("job_id", job_id)
-            if user_id and user_id not in ("undefined", "null", "guest", "00000000-0000-0000-0000-000000000000"):
-                query = query.eq("user_id", user_id)
-            job_res = query.maybe_single().execute()
-            if job_res and job_res.data:
-                target_url = job_res.data.get("preview_url") or job_res.data.get("preview_image_url") or job_res.data.get("master_image_url")
+        # 1. Always verify ownership in DB before deleting any storage blob
+        query = admin.table("jobs").select("id, user_id, preview_url, preview_image_url, master_image_url")
+        if is_uuid:
+            query = query.or_(f"id.eq.{job_id},job_id.eq.{job_id}")
+        else:
+            query = query.eq("job_id", job_id)
+        if user_id != "00000000-0000-0000-0000-000000000000":
+            query = query.eq("user_id", user_id)
+        job_res = query.maybe_single().execute()
+        if not job_res or not job_res.data:
+            raise HTTPException(status_code=404, detail="Creation not found or access denied.")
+
+        row = job_res.data
+        db_urls = [
+            u for u in (
+                row.get("preview_url"),
+                row.get("preview_image_url"),
+                row.get("master_image_url"),
+            ) if isinstance(u, str) and u
+        ]
+        if image_url and image_url in db_urls:
+            target_url = image_url
+        elif db_urls:
+            target_url = db_urls[0]
 
         # 2. Extract relative path and remove from user_generations bucket
         if target_url:

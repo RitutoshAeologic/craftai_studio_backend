@@ -256,12 +256,33 @@ class ToolService:
                 return self._normalize_image_orientation(raw)
             except Exception:
                 pass
+        # SSRF Guard: validate scheme, block loopback/private/link-local/metadata IPs & DNS targets
+        from urllib.parse import urlparse
+        import ipaddress
+        import socket
+        parsed = urlparse(url)
+        host = (parsed.hostname or "").strip().lower()
+        if parsed.scheme not in ("http", "https") or not host:
+            raise ValidationException("Invalid external image URL.")
+        if host in ("localhost", "127.0.0.1", "0.0.0.0", "::1") or host.endswith(".local") or host.endswith(".internal"):
+            raise ValidationException("Blocked internal image URL.")
+        try:
+            infos = socket.getaddrinfo(host, None)
+            for info in infos:
+                ip_obj = ipaddress.ip_address(info[4][0])
+                if ip_obj.is_private or ip_obj.is_loopback or ip_obj.is_link_local or ip_obj.is_reserved or ip_obj.is_multicast:
+                    raise ValidationException("Blocked private or internal network image URL.")
+        except ValidationException:
+            raise
+        except Exception:
+            raise ValidationException("Could not resolve external image host.")
+
         headers = {
             "User-Agent": "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/122.0.0.0 Safari/537.36",
             "Accept": "image/avif,image/webp,image/apng,image/svg+xml,image/*,*/*;q=0.8"
         }
         try:
-            async with httpx.AsyncClient(timeout=15.0, headers=headers, follow_redirects=True) as client:
+            async with httpx.AsyncClient(timeout=15.0, headers=headers, follow_redirects=False) as client:
                 resp = await client.get(url)
                 if resp.status_code == 200:
                     return self._normalize_image_orientation(resp.content)

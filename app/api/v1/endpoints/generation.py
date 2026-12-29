@@ -93,7 +93,7 @@ async def get_generation_status(
     service: GenerationService = Depends(get_generation_service)
 ):
     """HTTP polling fallback for generation status recovery on mobile disconnects."""
-    return service.get_status(task_id)
+    return service.get_status(task_id, user_id=current_user.get("user_id"))
 
 @router.websocket("/ws/generation/{task_id}")
 @router.websocket("/generation/ws/generation/{task_id}")

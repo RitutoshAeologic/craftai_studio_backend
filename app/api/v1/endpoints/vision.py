@@ -127,13 +127,19 @@ async def cleanup_reference_photo(
     current_user: dict = Depends(get_current_user)
 ):
     """Zero-Retention endpoint: Explicitly deletes an ephemeral reference photo."""
+    user_id = current_user.get("user_id")
+    if not user_id or user_id in ("undefined", "null", "guest"):
+        raise HTTPException(status_code=401, detail="Authentication required.")
+
     url_or_path = (
         payload.get("url")
         or payload.get("path")
         or payload.get("file_path")
         or payload.get("image_url")
     )
-    if not url_or_path:
+    if not url_or_path or not isinstance(url_or_path, str):
         return {"status": "noop"}
+    if ".." in url_or_path or "reference-images/" not in url_or_path:
+        raise HTTPException(status_code=403, detail="Only ephemeral reference-images assets can be purged.")
     await PrivacyService.purge_reference_images([url_or_path], delay_seconds=0)
     return {"status": "purged", "target": url_or_path}

@@ -759,12 +759,23 @@ class GenerationService:
             category=assigned_category
         )
 
-    def get_status(self, task_id: str) -> GenerationStatusResponse:
+    def get_status(self, task_id: str, user_id: Optional[str] = None) -> GenerationStatusResponse:
         task = self.task_store.get_task(task_id)
+        if task and user_id and task.get("user_id") and str(task.get("user_id")) != str(user_id):
+            return GenerationStatusResponse(
+                task_id=task_id,
+                status="not_found",
+                progress=0,
+                output_url=None,
+                category="General",
+            )
         if not task:
             try:
                 admin = get_supabase_admin()
-                res = admin.table("jobs").select("job_id, status, preview_url, preview_image_url, category").eq("job_id", task_id).maybe_single().execute()
+                query = admin.table("jobs").select("job_id, status, preview_url, preview_image_url, category").eq("job_id", task_id)
+                if user_id and user_id not in ("undefined", "null", "guest", "00000000-0000-0000-0000-000000000000"):
+                    query = query.eq("user_id", user_id)
+                res = query.maybe_single().execute()
                 if res and res.data:
                     row = res.data
                     url = row.get("preview_url") or row.get("preview_image_url") or row.get("image_url")
