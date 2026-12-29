@@ -1,6 +1,7 @@
 import asyncio
 import os
 import time
+import uuid
 from fastapi import FastAPI, Request
 from fastapi.exceptions import RequestValidationError
 from starlette.exceptions import HTTPException as StarletteHTTPException
@@ -8,7 +9,7 @@ from fastapi.responses import JSONResponse
 from fastapi.middleware.cors import CORSMiddleware
 from app.core.config import settings
 from app.core.exceptions import AppException
-from app.core.logging import logger
+from app.core.logging import get_request_id, logger, reset_request_id, set_request_id
 from app.api.v1.router import api_v1_router
 from app.services.usage_tracker import HEAVY_ML_PATH_MARKERS, usage_tracker
 
@@ -52,41 +53,54 @@ else:
 
 @app.middleware("http")
 async def free_tier_usage_middleware(request: Request, call_next):
+    req_id = (request.headers.get("X-Request-ID") or "").strip()[:32] or uuid.uuid4().hex[:12]
+    req_token = set_request_id(req_id)
     start = time.perf_counter()
     is_heavy_ml = request.method != "OPTIONS" and any(
         m in request.url.path.lower() for m in HEAVY_ML_PATH_MARKERS
     )
     acquired = False
-    if is_heavy_ml:
+    try:
+        if is_heavy_ml:
+            try:
+                await asyncio.wait_for(_ML_SEMAPHORE.acquire(), timeout=_ML_WAIT_TIMEOUT_S)
+                acquired = True
+            except asyncio.TimeoutError:
+                logger.warning(f"[ML_GUARD] Backpressure 503 on {request.url.path}: ML slots full")
+                return JSONResponse(
+                    status_code=503,
+                    headers={"Retry-After": "5", "X-Request-ID": req_id},
+                    content={
+                        "error": "ServiceBusy",
+                        "message": "AI image processing is currently busy. Please retry in a few seconds.",
+                        "request_id": req_id,
+                    },
+                )
         try:
-            await asyncio.wait_for(_ML_SEMAPHORE.acquire(), timeout=_ML_WAIT_TIMEOUT_S)
-            acquired = True
-        except asyncio.TimeoutError:
-            logger.warning(f"[ML_GUARD] Backpressure 503 on {request.url.path}: ML slots full")
-            return JSONResponse(
-                status_code=503,
-                headers={"Retry-After": "5"},
-                content={
-                    "error": "ServiceBusy",
-                    "message": "AI image processing is currently busy. Please retry in a few seconds.",
-                },
-            )
-    try:
-        response = await call_next(request)
-    finally:
-        if acquired:
-            _ML_SEMAPHORE.release()
+            response = await call_next(request)
+        finally:
+            if acquired:
+                _ML_SEMAPHORE.release()
 
-    latency_ms = round((time.perf_counter() - start) * 1000.0, 2)
-    try:
-        resp_bytes = int(response.headers.get("content-length") or 0)
-    except ValueError:
-        resp_bytes = 0
-    stats = usage_tracker.record_request(request.url.path, resp_bytes, latency_ms)
-    response.headers["X-Request-Latency-Ms"] = str(latency_ms)
-    response.headers["X-Response-Bytes"] = str(resp_bytes)
-    response.headers["X-FreeTier-Egress-Pct"] = str(stats["egress_pct"])
-    return response
+        latency_ms = round((time.perf_counter() - start) * 1000.0, 2)
+        try:
+            resp_bytes = int(response.headers.get("content-length") or 0)
+        except ValueError:
+            resp_bytes = 0
+        stats = usage_tracker.record_request(request.url.path, resp_bytes, latency_ms)
+        response.headers["X-Request-ID"] = req_id
+        response.headers["X-Request-Latency-Ms"] = str(latency_ms)
+        response.headers["X-Response-Bytes"] = str(resp_bytes)
+        response.headers["X-FreeTier-Egress-Pct"] = str(stats["egress_pct"])
+        if response.status_code >= 500:
+            logger.error(f"{request.method} {request.url.path} -> {response.status_code} ({latency_ms}ms)")
+        elif response.status_code >= 400 and request.url.path != "/health":
+            logger.warning(f"{request.method} {request.url.path} -> {response.status_code} ({latency_ms}ms)")
+        elif latency_ms >= 1000.0:
+            logger.info(f"[SLOW_REQ] {request.method} {request.url.path} -> {response.status_code} ({latency_ms}ms)")
+        return response
+    finally:
+        reset_request_id(req_token)
 
 # Enterprise Global Exception Handlers
 @app.exception_handler(RequestValidationError)
@@ -133,12 +147,15 @@ async def app_exception_handler(request: Request, exc: AppException):
 
 @app.exception_handler(Exception)
 async def generic_exception_handler(request: Request, exc: Exception):
+    req_id = get_request_id()
     logger.critical(f"Unhandled Exception on {request.url.path}: {exc}", exc_info=True)
     return JSONResponse(
         status_code=500,
+        headers={"X-Request-ID": req_id},
         content={
             "error": "InternalServerError",
-            "message": "An unexpected server error occurred. Our engineering team has been notified."
+            "message": "An unexpected server error occurred. Our engineering team has been notified.",
+            "request_id": req_id,
         }
     )
 
