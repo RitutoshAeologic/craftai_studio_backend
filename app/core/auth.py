@@ -9,7 +9,7 @@ from app.core.logging import logger
 # Key: token_str -> Value: (user_dict, expire_timestamp)
 _TOKEN_CACHE: Dict[str, tuple] = {}
 _DELETED_USERS: set[str] = set()
-CACHE_TTL_SECONDS = 300  # 5 minutes
+CACHE_TTL_SECONDS = 30  # Short TTL so cross-worker revocations propagate quickly
 
 
 def mark_user_deleted(user_id: Optional[str]) -> None:
@@ -93,6 +93,8 @@ async def get_current_user(
             }
             _TOKEN_CACHE[token] = (user_data, now + CACHE_TTL_SECONDS)
             return user_data
+    except HTTPException:
+        raise
     except Exception as e:
         logger.warning(f"Token verification notice: {e}")
 

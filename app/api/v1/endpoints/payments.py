@@ -139,6 +139,13 @@ def _fulfill_paid_order(
                 "already_credited": True,
                 "credits_credited": total_credits,
             }
+        if "foreign key" in err_str or "23503" in err_str:
+            logger.warning(f"[Payments] Skipping fulfillment for deleted user {user_id} (order {order_id})")
+            return {
+                "status": "ignored",
+                "reason": "user_deleted",
+                "credits_credited": 0,
+            }
         raise HTTPException(status_code=409, detail="Payment is already being processed.")
 
     # 3. Atomically credit purchased_balance in wallets (via FOR UPDATE RPC with safe fallback)

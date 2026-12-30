@@ -7,12 +7,6 @@ from app.core.logging import logger
 
 router = APIRouter(tags=["Auth"])
 
-_DELETED_USER_IDS: set[str] = set()
-
-
-def is_user_deleted(user_id: Optional[str]) -> bool:
-    return bool(user_id and str(user_id) in _DELETED_USER_IDS)
-
 
 @router.delete("/auth/account")
 async def delete_account(
@@ -29,8 +23,6 @@ async def delete_account(
         raise HTTPException(status_code=401, detail="Authentication required to delete account.")
 
     try:
-        _DELETED_USER_IDS.add(str(user_id))
-        mark_user_deleted(str(user_id))
         admin = get_supabase_admin()
         # Best-effort purge of user's Storage assets before cascade deletes `jobs`
         try:
@@ -53,7 +45,17 @@ async def delete_account(
         except Exception as storage_err:
             logger.debug(f"[Auth] Storage cleanup skipped during account deletion: {storage_err}")
 
+        # Clean up royalty_transactions (no ON DELETE CASCADE in initial schema)
+        # so admin.delete_user does not fail with a PostgreSQL FK violation.
+        try:
+            admin.table("royalty_transactions").delete().or_(
+                f"buyer_user_id.eq.{user_id},creator_user_id.eq.{user_id}"
+            ).execute()
+        except Exception as rt_err:
+            logger.debug(f"[Auth] royalty_transactions cleanup skipped: {rt_err}")
+
         admin.auth.admin.delete_user(user_id)
+        mark_user_deleted(str(user_id))
         if authorization and authorization.startswith("Bearer "):
             invalidate_token(authorization.split()[1])
         logger.info(f"[Auth] Permanently deleted account {user_id}")

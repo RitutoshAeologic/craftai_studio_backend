@@ -230,12 +230,15 @@ class ToolService:
         except Exception:
             return ImageFont.load_default()
 
-    async def _resolve_job_image_url(self, image_id: Optional[str]) -> Optional[str]:
+    async def _resolve_job_image_url(self, image_id: Optional[str], user_id: Optional[str] = None) -> Optional[str]:
         if not image_id:
             return None
         try:
             admin = get_supabase_admin()
-            res = admin.table("jobs").select("preview_url, preview_image_url").or_(f"id.eq.{image_id},job_id.eq.{image_id}").execute()
+            query = admin.table("jobs").select("preview_url, preview_image_url").or_(f"id.eq.{image_id},job_id.eq.{image_id}")
+            if user_id and user_id != "00000000-0000-0000-0000-000000000000":
+                query = query.eq("user_id", user_id)
+            res = query.execute()
             if res.data and len(res.data) > 0:
                 row = res.data[0]
                 return row.get("preview_url") or row.get("preview_image_url")
@@ -352,7 +355,7 @@ class ToolService:
 
         try:
             if not effective_url and req.image_id:
-                resolved = await self._resolve_job_image_url(req.image_id)
+                resolved = await self._resolve_job_image_url(req.image_id, getattr(req, "user_id", None))
                 if resolved:
                     effective_url = resolved
 
@@ -508,7 +511,7 @@ class ToolService:
 
         try:
             if not effective_url and req.image_id:
-                resolved = await self._resolve_job_image_url(req.image_id)
+                resolved = await self._resolve_job_image_url(req.image_id, getattr(req, "user_id", None))
                 if resolved:
                     effective_url = resolved
 
