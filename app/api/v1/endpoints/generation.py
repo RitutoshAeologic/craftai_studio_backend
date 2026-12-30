@@ -61,7 +61,9 @@ async def dispatch_generation(
         background_tasks.add_task(PrivacyService.purge_reference_images, req.face_reference_urls, 30)
 
     # Royalty Hook: Automatically credit original creator when an artwork is remixed
-    if req.remixed_from_prompt_id:
+    # Skip on cached idempotent replays so re-sending the same idempotency_key cannot farm royalties.
+    is_idempotent_replay = str(getattr(res, "tier", "") or "").startswith("Cached Idempotent")
+    if req.remixed_from_prompt_id and not is_idempotent_replay:
         buyer_id = current_user.get("user_id")
         try:
             admin = get_supabase_admin()

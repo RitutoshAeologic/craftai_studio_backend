@@ -1,6 +1,7 @@
 import io
 import os
 import re
+import time
 import uuid
 import asyncio
 import ipaddress
@@ -189,33 +190,37 @@ class GenerationService:
 
         return p
 
+    _INFLIGHT_IDEMPOTENCY_LOCKS: Dict[str, asyncio.Lock] = {}
+
+    @staticmethod
+    def _is_safe_external_url(url: Optional[str]) -> bool:
+        if not url:
+            return False
+        try:
+            parsed = urlparse(url.strip())
+            if parsed.scheme not in ("http", "https") or not parsed.hostname:
+                return False
+            host = parsed.hostname.lower()
+            if host in ("localhost", "127.0.0.1", "0.0.0.0", "::1") or host.endswith(".local"):
+                return False
+            try:
+                ip = ipaddress.ip_address(host)
+                if ip.is_private or ip.is_loopback or ip.is_link_local or ip.is_reserved or ip.is_multicast:
+                    return False
+            except ValueError:
+                pass  # Domain name, not raw IP
+            return True
+        except Exception:
+            return False
+
     async def dispatch(self, req: GenerationDispatchRequest, user_id: Optional[str] = None) -> GenerationDispatchResponse:
+        t_start = time.time()
         ModerationService.assert_all_safe([
             ("generation prompt", req.prompt),
             ("edit instruction", req.edit_instruction),
         ])
         req.negative_prompt = ModerationService.inject_safety_negative_prompt(req.negative_prompt)
         task_id = req.task_id if req.task_id else f"gen_{os.urandom(4).hex()}"
-
-        def _is_safe_external_url(url: Optional[str]) -> bool:
-            if not url:
-                return False
-            try:
-                parsed = urlparse(url.strip())
-                if parsed.scheme not in ("http", "https") or not parsed.hostname:
-                    return False
-                host = parsed.hostname.lower()
-                if host in ("localhost", "127.0.0.1", "0.0.0.0", "::1") or host.endswith(".local"):
-                    return False
-                try:
-                    ip = ipaddress.ip_address(host)
-                    if ip.is_private or ip.is_loopback or ip.is_link_local or ip.is_reserved or ip.is_multicast:
-                        return False
-                except ValueError:
-                    pass  # Domain name, not raw IP
-                return True
-            except Exception:
-                return False
 
         # Resolve server-side unmasked template prompt if client sent a masked/short remix prompt
         if req.remixed_from_prompt_id and (
@@ -275,85 +280,95 @@ class GenerationService:
         active_model_key = resolved_model_cfg.get("model_key") or "local_sdxl"
         cost = float(resolved_model_cfg.get("credit_cost") or (3.0 if has_face_lock else 2.0))
 
-        # 1.5 Idempotency Short-Circuit: if this idempotency_key already produced a job, return it immediately
+        # 1.5 Idempotency Short-Circuit (serialized per user+key so concurrent double-taps wait & share result)
+        idem_lock: Optional[asyncio.Lock] = None
         if req.idempotency_key and user_id and user_id != "00000000-0000-0000-0000-000000000000":
-            try:
-                admin = get_supabase_admin()
-                existing_res = (
-                    admin.table("jobs")
-                    .select("job_id, status, preview_url, preview_image_url, master_image_url, model_used, metadata")
-                    .eq("user_id", user_id)
-                    .eq("idempotency_key", req.idempotency_key)
-                    .limit(1)
-                    .execute()
-                )
-                if existing_res.data:
-                    row = existing_res.data[0]
-                    existing_url = (
-                        row.get("output_url")
-                        or row.get("image_url")
-                        or row.get("preview_image_url")
-                        or row.get("preview_url")
-                    )
-                    if existing_url:
-                        logger.info(f"[Idempotency] Returning existing job {row.get('job_id')} for key {req.idempotency_key}")
-                        return GenerationDispatchResponse(
-                            task_id=row.get("job_id") or task_id,
-                            tier=f"Cached Idempotent ({row.get('model_used') or active_model_key})",
-                            status="ready",
-                            estimated_seconds=1,
-                            direct_image_url=existing_url,
-                            category=(row.get("metadata") or {}).get("category", "General"),
-                        )
-            except Exception as idem_err:
-                logger.debug(f"[Idempotency] Lookup skipped (pending migration 010): {idem_err}")
-
-        # 2. Reserve credits atomically & enforce insufficient-balance rejection
-        reserved_credits = False
-        if user_id:
-            if hasattr(self.wallet_service, "reserve_credits"):
-                wallet_res = await self.wallet_service.reserve_credits(
-                    user_id=user_id,
-                    amount=cost,
-                    task_id=task_id,
-                    idempotency_key=req.idempotency_key,
-                )
-            else:
-                wallet_res = await self.wallet_service.deduct_credits(
-                    user_id=user_id,
-                    amount=cost,
-                    task_id=task_id,
-                    reason="image_generation",
-                )
-            if not wallet_res.get("success", True):
-                raise HTTPException(status_code=402, detail=wallet_res.get("error", "Insufficient credits"))
-            reserved_credits = True
+            lock_key = f"{user_id}:{req.idempotency_key}"
+            idem_lock = self._INFLIGHT_IDEMPOTENCY_LOCKS.setdefault(lock_key, asyncio.Lock())
+            await idem_lock.acquire()
 
         try:
-            return await self._execute_reserved_generation(
-                req=req,
-                user_id=user_id,
-                task_id=task_id,
-                cost=cost,
-                ref_url=ref_url,
-                has_face_lock=has_face_lock,
-                is_edit_request=is_edit_request,
-                active_provider_key=active_provider_key,
-                active_model_key=active_model_key,
-                resolved_task=resolved_task,
-                t_start=t_start,
-            )
-        except Exception:
-            if reserved_credits and user_id and user_id != "00000000-0000-0000-0000-000000000000":
-                if hasattr(self.wallet_service, "settle_or_refund"):
-                    await self.wallet_service.settle_or_refund(
-                        user_id=user_id,
-                        task_id=task_id,
-                        reserved_amount=cost,
-                        actual_cost=0.0,
-                        status="failed",
+            if req.idempotency_key and user_id and user_id != "00000000-0000-0000-0000-000000000000":
+                try:
+                    admin = get_supabase_admin()
+                    existing_res = (
+                        admin.table("jobs")
+                        .select("job_id, status, preview_url, preview_image_url, master_image_url, model_used, metadata")
+                        .eq("user_id", user_id)
+                        .eq("idempotency_key", req.idempotency_key)
+                        .limit(1)
+                        .execute()
                     )
-            raise
+                    if existing_res.data:
+                        row = existing_res.data[0]
+                        existing_url = (
+                            row.get("output_url")
+                            or row.get("image_url")
+                            or row.get("preview_image_url")
+                            or row.get("preview_url")
+                        )
+                        if existing_url:
+                            logger.info(f"[Idempotency] Returning existing job {row.get('job_id')} for key {req.idempotency_key}")
+                            return GenerationDispatchResponse(
+                                task_id=row.get("job_id") or task_id,
+                                tier=f"Cached Idempotent ({row.get('model_used') or active_model_key})",
+                                status="ready",
+                                estimated_seconds=1,
+                                direct_image_url=existing_url,
+                                category=(row.get("metadata") or {}).get("category", "General"),
+                            )
+                except Exception as idem_err:
+                    logger.debug(f"[Idempotency] Lookup skipped (pending migration 010): {idem_err}")
+
+            # 2. Reserve credits atomically & enforce insufficient-balance rejection
+            reserved_credits = False
+            if user_id:
+                if hasattr(self.wallet_service, "reserve_credits"):
+                    wallet_res = await self.wallet_service.reserve_credits(
+                        user_id=user_id,
+                        amount=cost,
+                        task_id=task_id,
+                        idempotency_key=req.idempotency_key,
+                    )
+                else:
+                    wallet_res = await self.wallet_service.deduct_credits(
+                        user_id=user_id,
+                        amount=cost,
+                        task_id=task_id,
+                        reason="image_generation",
+                    )
+                if not wallet_res.get("success", True):
+                    raise HTTPException(status_code=402, detail=wallet_res.get("error", "Insufficient credits"))
+                reserved_credits = True
+
+            try:
+                return await self._execute_reserved_generation(
+                    req=req,
+                    user_id=user_id,
+                    task_id=task_id,
+                    cost=cost,
+                    ref_url=ref_url,
+                    has_face_lock=has_face_lock,
+                    is_edit_request=is_edit_request,
+                    active_provider_key=active_provider_key,
+                    active_model_key=active_model_key,
+                    resolved_task=resolved_task,
+                    t_start=t_start,
+                )
+            except Exception:
+                if reserved_credits and user_id and user_id != "00000000-0000-0000-0000-000000000000":
+                    if hasattr(self.wallet_service, "settle_or_refund"):
+                        await self.wallet_service.settle_or_refund(
+                            user_id=user_id,
+                            task_id=task_id,
+                            reserved_amount=cost,
+                            actual_cost=0.0,
+                            status="failed",
+                        )
+                raise
+        finally:
+            if idem_lock is not None and idem_lock.locked():
+                idem_lock.release()
 
     async def _execute_reserved_generation(
         self,
@@ -397,7 +412,7 @@ class GenerationService:
 
         # ── 1. Multimodal Facial Identity Conditioning ────────────────────────
         extracted_face_tokens = None
-        if ref_url and _is_safe_external_url(ref_url):
+        if ref_url and self._is_safe_external_url(ref_url):
             try:
                 logger.info(f"[Face-Lock] Downloading reference selfie for facial conditioning: {ref_url}")
                 async with httpx.AsyncClient(timeout=10.0) as client:
@@ -655,14 +670,6 @@ class GenerationService:
                     }).execute()
                 except Exception:
                     pass
-                if hasattr(self.wallet_service, "settle_or_refund"):
-                    await self.wallet_service.settle_or_refund(
-                        user_id=user_id,
-                        task_id=task_id,
-                        reserved_amount=cost,
-                        actual_cost=0.0,
-                        status="failed",
-                    )
             raise HTTPException(
                 status_code=503,
                 detail="Image generation is currently unavailable across all AI providers. Your credits were not charged. Please try again.",
@@ -741,12 +748,14 @@ class GenerationService:
                 logger.debug(f"[Usage Telemetry] ai_usage_logs insert skipped (pending migration 010): {log_err}")
 
             # 2-phase credit settlement or 100% auto-refund on failure
+            used_free_fallback = gateway_result is None and active_provider_key in ("fal", "openai", "google")
+            settled_cost = 0.0 if used_free_fallback else cost
             if hasattr(self.wallet_service, "settle_or_refund"):
                 await self.wallet_service.settle_or_refund(
                     user_id=user_id,
                     task_id=task_id,
                     reserved_amount=cost,
-                    actual_cost=cost,
+                    actual_cost=settled_cost,
                     status="completed" if direct_url else "failed",
                 )
 

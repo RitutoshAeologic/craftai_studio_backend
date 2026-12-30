@@ -894,16 +894,29 @@ class ToolService:
             if req_mode == "edit_image":
                 if not custom_instruction:
                     raise ValidationException("Please enter an instruction describing what to edit.")
-                edited_bytes = await self._try_ai_image_edit(
-                    input_bytes,
-                    target_url,
-                    custom_instruction,
-                    mode="edit_image",
+                charged = await self._ensure_and_deduct_tool_credits(
+                    req.user_id, 2.0, task_id, "tool_image_edit"
                 )
-                if not edited_bytes:
-                    raise ValidationException(
-                        "Smart Image Edit is temporarily unavailable right now. Please try again shortly."
+                try:
+                    edited_bytes = await self._try_ai_image_edit(
+                        input_bytes,
+                        target_url,
+                        custom_instruction,
+                        mode="edit_image",
                     )
+                    if not edited_bytes:
+                        raise ValidationException(
+                            "Smart Image Edit is temporarily unavailable right now. Please try again shortly."
+                        )
+                except Exception:
+                    if charged > 0 and req.user_id:
+                        await self.wallet_service.refund_credits(
+                            user_id=req.user_id,
+                            amount=float(charged),
+                            task_id=task_id,
+                            reason="tool_image_edit_refund",
+                        )
+                    raise
                 output_url = await self._upload_to_supabase(edited_bytes, folder="ai_edits", ext="png")
                 if not output_url:
                     b64_str = base64.b64encode(edited_bytes).decode("utf-8")
@@ -915,9 +928,9 @@ class ToolService:
                     image_url=output_url,
                     url=output_url,
                     mode="edit_image",
-                    tokens_consumed=0,
-                    credits_deducted=0,
-                    is_free=False,
+                    tokens_consumed=charged,
+                    credits_deducted=charged,
+                    is_free=charged == 0,
                 )
 
             try:
@@ -935,7 +948,7 @@ class ToolService:
                         if not output_url:
                             b64_str = base64.b64encode(edited_bytes).decode("utf-8")
                             output_url = f"data:image/png;base64,{b64_str}"
-                        bg_cost = 0.0 if (req.mode or "pure_white") == "pure_white" else 10.0
+                        bg_cost = 10.0
                         charged = await self._ensure_and_deduct_tool_credits(
                             req.user_id, bg_cost, task_id, "tool_ai_background"
                         )
@@ -999,7 +1012,7 @@ class ToolService:
                         if not output_url:
                             b64_str = base64.b64encode(edited_bytes).decode("utf-8")
                             output_url = f"data:image/png;base64,{b64_str}"
-                        bg_cost = 0.0 if (req.mode or "pure_white") == "pure_white" else 10.0
+                        bg_cost = 10.0
                         charged = await self._ensure_and_deduct_tool_credits(
                             req.user_id, bg_cost, task_id, "tool_ai_background"
                         )

@@ -155,13 +155,25 @@ async def unlock_library_download(
             detail=deduct_res.get("error") or "Insufficient credits to unlock 4K download.",
         )
 
-    unlock_res = (
-        admin.table("jobs")
-        .update({"is_download_unlocked": True})
-        .eq("id", job_row["id"])
-        .eq("is_download_unlocked", False)
-        .execute()
-    )
+    try:
+        unlock_res = (
+            admin.table("jobs")
+            .update({"is_download_unlocked": True})
+            .eq("id", job_row["id"])
+            .eq("is_download_unlocked", False)
+            .execute()
+        )
+    except Exception as db_err:
+        await wallet_svc.refund_credits(
+            user_id=user_id,
+            amount=2.0,
+            task_id=f"unlock_err_{job_row['id']}",
+            reason="4k_unlock_db_error_refund",
+        )
+        raise HTTPException(
+            status_code=500,
+            detail="Could not unlock 4K download right now. Your credits have been refunded.",
+        ) from db_err
     if not unlock_res.data:
         # Concurrent request already unlocked this creation; refund duplicate debit
         await wallet_svc.refund_credits(
