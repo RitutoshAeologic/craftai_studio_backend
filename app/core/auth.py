@@ -8,7 +8,22 @@ from app.core.logging import logger
 # In-memory token cache to prevent hitting Supabase on every single sub-second request
 # Key: token_str -> Value: (user_dict, expire_timestamp)
 _TOKEN_CACHE: Dict[str, tuple] = {}
+_DELETED_USERS: set[str] = set()
 CACHE_TTL_SECONDS = 300  # 5 minutes
+
+
+def mark_user_deleted(user_id: Optional[str]) -> None:
+    if not user_id:
+        return
+    uid = str(user_id)
+    _DELETED_USERS.add(uid)
+    stale = [tok for tok, (u, _) in _TOKEN_CACHE.items() if str(u.get("user_id")) == uid]
+    for tok in stale:
+        _TOKEN_CACHE.pop(tok, None)
+
+
+def is_user_deleted(user_id: Optional[str]) -> bool:
+    return bool(user_id and str(user_id) in _DELETED_USERS)
 
 async def get_current_user(
     authorization: Optional[str] = Header(None)
@@ -51,6 +66,12 @@ async def get_current_user(
     now = time.time()
     if token in _TOKEN_CACHE:
         cached_user, expire_at = _TOKEN_CACHE[token]
+        if is_user_deleted(cached_user.get("user_id")):
+            _TOKEN_CACHE.pop(token, None)
+            raise HTTPException(
+                status_code=status.HTTP_401_UNAUTHORIZED,
+                detail="Account has been deleted. Please sign in again.",
+            )
         if now < expire_at:
             return cached_user
 
@@ -59,6 +80,11 @@ async def get_current_user(
         admin = get_supabase_admin()
         res = admin.auth.get_user(token)
         if res and res.user:
+            if is_user_deleted(res.user.id):
+                raise HTTPException(
+                    status_code=status.HTTP_401_UNAUTHORIZED,
+                    detail="Account has been deleted.",
+                )
             user_data = {
                 "user_id": res.user.id,
                 "email": res.user.email,

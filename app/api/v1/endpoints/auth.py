@@ -1,7 +1,7 @@
 from typing import Optional
 from fastapi import APIRouter, Depends, Header, HTTPException
 from fastapi.responses import HTMLResponse
-from app.core.auth import get_current_user, invalidate_token
+from app.core.auth import get_current_user, invalidate_token, mark_user_deleted
 from app.core.supabase_client import get_supabase_admin
 from app.core.logging import logger
 
@@ -30,6 +30,7 @@ async def delete_account(
 
     try:
         _DELETED_USER_IDS.add(str(user_id))
+        mark_user_deleted(str(user_id))
         admin = get_supabase_admin()
         # Best-effort purge of user's Storage assets before cascade deletes `jobs`
         try:
